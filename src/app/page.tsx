@@ -29,8 +29,6 @@ import {
   Loader2,
   Info,
   Shield,
-  Clock,
-  AlertTriangle,
   Activity,
   Radio,
   X,
@@ -712,99 +710,6 @@ export default function Home() {
             >
               <X className="h-3.5 w-3.5" />
             </button>
-          </div>
-        )}
-
-        {/* Live scores status banner — shows when auto-refresh is ON */}
-        {liveRefreshEnabled && liveData && (
-          <div className={
-            "rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-3 flex-wrap " +
-            (liveData.counts.live > 0
-              ? "border-rose-400/60 bg-rose-500/10"
-              : "border-slate-300/40 bg-slate-100/40 dark:bg-slate-900/30")
-          }>
-            <div className="flex items-center gap-2">
-              {liveData.counts.live > 0 ? (
-                <span className="relative flex h-2 w-2 shrink-0">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500"></span>
-                </span>
-              ) : (
-                <Radio className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              )}
-              <div className={
-                liveData.counts.live > 0
-                  ? "text-rose-900 dark:text-rose-200"
-                  : "text-muted-foreground"
-              }>
-                {liveData.counts.live > 0 ? (
-                  <>
-                    <strong className="font-semibold">{liveData.counts.live} match{liveData.counts.live === 1 ? "" : "es"} live</strong>
-                    {" · "}
-                    {liveData.counts.finished} finished · {liveData.counts.scheduled} scheduled
-                  </>
-                ) : (
-                  <>
-                    <strong className="font-semibold">Auto-refresh active.</strong>{" "}
-                    No matches currently in play. Scores will refresh every 30s once kick-off begins.
-                    {" · "}
-                    {liveData.counts.finished} finished · {liveData.counts.scheduled} scheduled today
-                  </>
-                )}
-              </div>
-            </div>
-            <div className="text-[10px] text-muted-foreground flex items-center gap-1.5 font-mono">
-              <Clock className="h-3 w-3" />
-              {lastLiveUpdate ? `Updated ${lastLiveUpdate.toLocaleTimeString()}` : "Pending…"}
-              {livePolling && <Loader2 className="h-3 w-3 animate-spin" />}
-            </div>
-          </div>
-        )}
-
-        {/* C3: Drawdown / risk-gate banner — appears when drawdownState != normal */}
-        {statsQuery.data?.riskGate && statsQuery.data.riskGate.drawdownState !== "normal" && (
-          <div className={
-            "rounded-lg border px-3 py-2 text-xs flex items-start gap-2 " +
-            (statsQuery.data.riskGate.drawdownState === "halted"
-              ? "border-rose-500 bg-rose-500/10"
-              : "border-amber-500 bg-amber-500/10")
-          }>
-            <AlertTriangle className={
-              "h-3.5 w-3.5 mt-0.5 shrink-0 " +
-              (statsQuery.data.riskGate.drawdownState === "halted"
-                ? "text-rose-600 dark:text-rose-400"
-                : "text-amber-600 dark:text-amber-400")
-            } />
-            <div className={
-              statsQuery.data.riskGate.drawdownState === "halted"
-                ? "text-rose-900 dark:text-rose-200"
-                : "text-amber-900 dark:text-amber-200"
-            }>
-              <strong className="font-semibold">
-                {statsQuery.data.riskGate.drawdownState === "halted" ? "Model halted." : "Model in degraded mode."}
-              </strong>{" "}
-              {statsQuery.data.riskGate.drawdownReason ?? "Stakes reduced for capital preservation."}
-              {statsQuery.data.riskGate.drawdownState === "degraded" && (
-                <> Recommended stakes are running at 50% of their normal size. </>
-              )}
-              {statsQuery.data.riskGate.drawdownState === "halted" && (
-                <> All recommended stakes are zeroed until the model recovers. </>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* C1: Portfolio daily exposure banner — appears when portfolio cap is engaged */}
-        {statsQuery.data?.riskGate && statsQuery.data.riskGate.portfolioScale < 1.0 && (
-          <div className="rounded-lg border border-blue-400/40 bg-blue-400/10 px-3 py-2 text-xs flex items-start gap-2">
-            <Shield className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
-            <div className="text-blue-900 dark:text-blue-200">
-              <strong className="font-semibold">Portfolio cap engaged.</strong>{" "}
-              Today&apos;s total exposure ({(statsQuery.data.riskGate.todayExposure * 100).toFixed(1)}%)
-              exceeds the {(statsQuery.data.riskGate.maxExposure * 100).toFixed(0)}% daily cap.
-              All stakes scaled to {(statsQuery.data.riskGate.portfolioScale * 100).toFixed(0)}% of their normal size for
-              capital preservation.
-            </div>
           </div>
         )}
 
