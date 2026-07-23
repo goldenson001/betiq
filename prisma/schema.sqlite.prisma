@@ -166,6 +166,10 @@ model Match {
   awayVenueForm String?
   restDaysHome  Int?
   restDaysAway  Int?
+  // ── D3: Injuries + Weather + multi-book line shopping ─────────────────────
+  injuriesJson   String?
+  weatherJson    String?
+  bestBookOddsJson String?
   resultProcessed Boolean @default(false)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt

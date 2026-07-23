@@ -41,6 +41,7 @@ import { BankrollSimulator } from "@/components/dashboard/bankroll-simulator";
 import { PickCard } from "@/components/dashboard/pick-card";
 import { PickListSkeleton, PickTabEmpty } from "@/components/dashboard/pick-list-skeleton";
 import { WonParlaysHistory } from "@/components/dashboard/won-parlays-history";
+import { BetRecords } from "@/components/dashboard/bet-records";
 import {
   PerformanceDashboard,
   type SnapshotView,
@@ -898,6 +899,18 @@ export default function Home() {
                   <Trophy className="h-3.5 w-3.5" /> Won History
                 </TabsTrigger>
               )}
+              {/* D3: Bet Records tab — owner-only "keep records + periodic
+                  review" view per the user's explicit request. Slices the
+                  stake ledger by market / league / tier / month to surface
+                  strengths + weaknesses. */}
+              {isOwner && (
+                <TabsTrigger
+                  value="bet-records"
+                  className="gap-1.5 text-xs sm:text-sm data-[state=active]:bg-blue-600 data-[state=active]:text-white"
+                >
+                  <BarChart3 className="h-3.5 w-3.5" /> Bet Records
+                </TabsTrigger>
+              )}
             </TabsList>
           </ScrollArea>
 
@@ -1304,6 +1317,33 @@ export default function Home() {
               </CardContent>
             </Card>
             <WonParlaysHistory />
+          </TabsContent>
+
+          {/* ── Owner-only: Bet Records (Keep Records + Periodic Review) ────
+              Per user's explicit ask: "Keep Records: Track every bet you
+              place, including the sport, the odds, the wager amount, and the
+              outcome. Periodically review this data to identify your own
+              strengths and weaknesses."
+
+              This tab slices the StakeLedger by market / league / tier /
+              month to surface strengths (positive ROI segments) and
+              weaknesses (negative ROI segments). Owner-gated — the API
+              silently returns 404 for non-owners. */}
+          <TabsContent value="bet-records" className="mt-4 space-y-4">
+            <Card className="border-blue-400/30 bg-blue-500/5">
+              <CardContent className="p-3 sm:p-4 flex items-start gap-2">
+                <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-300 mt-0.5 shrink-0" />
+                <div className="text-xs text-blue-900 dark:text-blue-100">
+                  <strong className="font-semibold">Bet Records Review.</strong>{" "}
+                  Every settled stake, sliced four ways: by market, league,
+                  tier, and month. Strengths (≥5 settled stakes, ROI ≥ +5%)
+                  are flagged in green; weaknesses (≥5 settled, ROI ≤ −10%) in
+                  red. Use the date filter to review any window; export to CSV
+                  for spreadsheet analysis.
+                </div>
+              </CardContent>
+            </Card>
+            <BetRecords />
           </TabsContent>
         </Tabs>
 

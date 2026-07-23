@@ -382,3 +382,140 @@ export async function aggregateStakeLedgerByTier(opts: {
     };
   }).sort((a, b) => a.tier.localeCompare(b.tier));
 }
+
+// ──────────────────────────────────────────────────────────────────────────────
+// D3: Bet Records Review — strengths/weaknesses by segment
+// ──────────────────────────────────────────────────────────────────────────────
+// The user explicitly asked for periodic review to "identify your own strengths
+// and weaknesses". This function joins StakeLedger → PickAudit (legsJson
+// contains market info) to produce per-segment ROI breakdowns.
+//
+// Segments supported:
+//   - by market   (1x2, ou25, btts, double_chance, dnb, etc.)
+//   - by league   (per league name)
+//   - by tier     (already supported by aggregateStakeLedgerByTier)
+//   - by month    (per YYYY-MM)
+//
+// Each segment returns: totalStakes, winRate, totalStaked, totalProfit,
+// realizedRoi, meanCombinedOdds — enough to spot where the model wins and
+// where it loses.
+// ──────────────────────────────────────────────────────────────────────────────
+
+export type SegmentDimension = "market" | "league" | "tier" | "month";
+
+export interface SegmentBreakdown {
+  segment: string;
+  totalStakes: number;
+  settledStakes: number;
+  wonStakes: number;
+  lostStakes: number;
+  voidStakes: number;
+  winRate: number;
+  totalStaked: number;
+  totalReturned: number;
+  totalProfit: number;
+  realizedRoi: number;
+  meanCombinedOdds: number;
+}
+
+export async function aggregateStakeLedgerBySegment(opts: {
+  dimension: SegmentDimension;
+  startDate?: string;
+  endDate?: string;
+}): Promise<SegmentBreakdown[]> {
+  const where: Record<string, unknown> = { status: "settled" };
+  if (opts.startDate || opts.endDate) {
+    where.matchDate = {};
+    if (opts.startDate) (where.matchDate as { gte?: string }).gte = opts.startDate;
+    if (opts.endDate) (where.matchDate as { lte?: string }).lte = opts.endDate;
+  }
+
+  // Join to PickAudit for legsJson (market info) — ledger has pickAuditId
+  const rows = await db.stakeLedger.findMany({
+    where,
+    select: {
+      matchDate: true,
+      tier: true,
+      stakeAmount: true,
+      actualReturn: true,
+      combinedOdds: true,
+      won: true,
+      pickAuditId: true,
+    },
+  });
+
+  // We need to look up PickAudit for legsJson to extract markets + league.
+  // Batch the lookup.
+  const pickAuditIds = rows.map((r) => r.pickAuditId).filter(Boolean) as string[];
+  const audits = pickAuditIds.length > 0
+    ? await db.pickAudit.findMany({
+        where: { id: { in: pickAuditIds } },
+        select: { id: true, legsJson: true },
+      })
+    : [];
+  const auditById = new Map(audits.map((a) => [a.id, a]));
+
+  // Bucket per segment value
+  const buckets = new Map<string, {
+    total: number; won: number; lost: number; void: number;
+    staked: number; returned: number; oddsSum: number;
+  }>();
+
+  for (const r of rows) {
+    // Determine segment value
+    let segmentValue = "unknown";
+    if (opts.dimension === "tier") {
+      segmentValue = r.tier;
+    } else if (opts.dimension === "month") {
+      segmentValue = r.matchDate.slice(0, 7); // YYYY-MM
+    } else if (opts.dimension === "market" || opts.dimension === "league") {
+      const audit = r.pickAuditId ? auditById.get(r.pickAuditId) : null;
+      if (audit?.legsJson) {
+        try {
+          const legs = JSON.parse(audit.legsJson) as Array<{
+            market?: string; league?: string; leagueName?: string;
+          }>;
+          if (opts.dimension === "market") {
+            // One parlay can have multiple markets across legs — use the first
+            segmentValue = legs[0]?.market ?? "unknown";
+          } else {
+            segmentValue = legs[0]?.leagueName ?? legs[0]?.league ?? "unknown";
+          }
+        } catch {
+          segmentValue = "unknown";
+        }
+      }
+    }
+
+    let bucket = buckets.get(segmentValue);
+    if (!bucket) {
+      bucket = { total: 0, won: 0, lost: 0, void: 0, staked: 0, returned: 0, oddsSum: 0 };
+      buckets.set(segmentValue, bucket);
+    }
+    bucket.total++;
+    if (r.won === true) bucket.won++;
+    else if (r.won === false) bucket.lost++;
+    else bucket.void++;
+    bucket.staked += r.stakeAmount;
+    bucket.returned += r.actualReturn ?? 0;
+    bucket.oddsSum += r.combinedOdds;
+  }
+
+  return Array.from(buckets.entries()).map(([segment, b]) => {
+    const settled = b.won + b.lost;
+    return {
+      segment,
+      totalStakes: b.total,
+      settledStakes: settled,
+      wonStakes: b.won,
+      lostStakes: b.lost,
+      voidStakes: b.void,
+      winRate: settled > 0 ? b.won / settled : 0,
+      totalStaked: b.staked,
+      totalReturned: b.returned,
+      totalProfit: b.returned - b.staked,
+      realizedRoi: b.staked > 0 ? (b.returned - b.staked) / b.staked : 0,
+      meanCombinedOdds: b.total > 0 ? b.oddsSum / b.total : 0,
+    };
+  }).sort((a, b) => b.totalStaked - a.totalStaked); // biggest-staked first
+}

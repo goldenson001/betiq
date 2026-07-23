@@ -200,6 +200,19 @@ export const ENGINE_CONFIG = {
   REST_PENALTY_PER_DAY: num("REST_PENALTY_PER_DAY", 0.012, 0.0, 0.05),
   REST_PENALTY_MAX: num("REST_PENALTY_MAX", 0.06, 0.0, 0.15),
 
+  // ── D3: Injuries + Weather adjustments ──────────────────────────────────────
+  // Caps for the new injury/weather nudges. Conservative by design — these
+  // signals are corrections on the margin, not primary drivers.
+  //
+  // INJURY_MAX_DELTA — max 1X2 probability shift from injuries. Default 0.05
+  //   (5%). A team missing 3+ confirmed starters gets close to this cap.
+  // WEATHER_MAX_OU_DELTA — max O/U 2.5 probability shift from weather. Default
+  //   0.04 (4%). Heavy rain or extreme wind can fully use this cap.
+  // WEATHER_MAX_BTTS_DELTA — max BTTS probability shift. Default 0.03 (3%).
+  INJURY_MAX_DELTA: num("INJURY_MAX_DELTA", 0.05, 0.0, 0.15),
+  WEATHER_MAX_OU_DELTA: num("WEATHER_MAX_OU_DELTA", 0.04, 0.0, 0.15),
+  WEATHER_MAX_BTTS_DELTA: num("WEATHER_MAX_BTTS_DELTA", 0.03, 0.0, 0.15),
+
   // ── Correlation-aware parlay Kelly (B4) ────────────────────────────────────
   // Haircut on combined parlay probability when legs are correlated.
   // Same-league same-date legs → PARLAY_SAME_LEAGUE_HAIRCUT (default 0.10).

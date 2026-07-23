@@ -5,7 +5,7 @@
  *
  * Query params:
  *   - date=YYYY-MM-DD (optional — defaults to today Brussels)
- *   - phase=scrape|predict|parlays|feedback|all (default: all)
+ *   - phase=scrape|predict|parlays|feedback|snapshot|enrich|all (default: all)
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -15,6 +15,7 @@ import { generatePredictionsForDate } from "@/lib/prediction/engine";
 import { buildAndPersistParlays } from "@/lib/confidence/engine";
 import { runFeedbackLoopForUnprocessedDates } from "@/lib/learning/feedback";
 import { snapshotOddsForDate } from "@/lib/learning/clv";
+import { enrichMatchContext } from "@/lib/scheduler/enrich";
 import { brusselsDateString } from "@/lib/time/brussels";
 import { db } from "@/lib/db";
 import { PrismaClientInitializationError } from "@prisma/client/runtime/library";
@@ -118,6 +119,13 @@ export async function GET(req: NextRequest) {
     if (phase === "snapshot") {
       const result = await snapshotOddsForDate(date);
       return NextResponse.json({ ok: true, phase, date, result });
+    }
+    // D3: enrich phase — fetch injuries + weather + extract best-book odds
+    // for all of today's matches. Standalone trigger so the operator can
+    // refresh enrichment data without re-running the full pipeline.
+    if (phase === "enrich") {
+      const result = await enrichMatchContext(date, { force });
+      return NextResponse.json({ ok: true, phase, date, force, result });
     }
     // all
     const result = await runDailyPipeline(date, { force });

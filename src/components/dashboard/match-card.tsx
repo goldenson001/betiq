@@ -224,6 +224,49 @@ export function MatchCard({ match, onOpen }: MatchCardProps) {
           <span className="text-muted-foreground">{match.predictions.length} markets</span>
         </div>
 
+        {/* D3: Research alignment indicator — shows whether the 1X2 / O-U /
+            BTTS picks all point the same direction (coherent model output).
+            When all three top picks agree (e.g. strong home + under + BTTS-no
+            = defensive home win), the card gets a green "aligned" chip.
+            When picks disagree (e.g. strong home + over + BTTS-yes = high-
+            scoring home, which is also coherent), still aligned. When 1X2
+            says home but BTTS says no while O/U says over → contradictory,
+            flag as "scattered" so the user knows to be cautious. */}
+        {(() => {
+          const pick1x2 = match.predictions.find((p) => p.market === "1x2");
+          const pickOu25 = match.predictions.find((p) => p.market === "ou25");
+          const pickBtts = match.predictions.find((p) => p.market === "btts");
+          if (!pick1x2 || !pickOu25 || !pickBtts) return null;
+          // Coherence: "home win + under + BTTS no" is a defensive pattern;
+          // "home win + over + BTTS yes" is an aggressive pattern. Both are
+          // internally consistent. Mixed signals (home + over + BTTS no, or
+          // home + under + BTTS yes) are scattered.
+          const sel1x2 = pick1x2.selection;  // "1" / "X" / "2"
+          const selOu = pickOu25.selection;  // "over" / "under"
+          const selBtts = pickBtts.selection; // "yes" / "no"
+          const aggressive = selOu === "over" && selBtts === "yes";
+          const defensive = selOu === "under" && selBtts === "no";
+          const aligned = aggressive || defensive;
+          if (!aligned) {
+            return (
+              <div className="flex items-center gap-1.5 mb-2 text-[10px] text-amber-700 dark:text-amber-300">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500" />
+                <span className="uppercase tracking-wider font-semibold">
+                  Mixed signals · {sel1x2 === "1" ? "Home" : sel1x2 === "2" ? "Away" : "Draw"} + {selOu} + BTTS {selBtts}
+                </span>
+              </div>
+            );
+          }
+          return (
+            <div className="flex items-center gap-1.5 mb-2 text-[10px] text-emerald-700 dark:text-emerald-300">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              <span className="uppercase tracking-wider font-semibold">
+                Aligned · {defensive ? "defensive" : "high-scoring"} {sel1x2 === "1" ? "home" : sel1x2 === "2" ? "away" : "draw"}
+              </span>
+            </div>
+          );
+        })()}
+
         {/* Top pick — always shown prominently */}
         {top && (
           <div className="mb-2">
