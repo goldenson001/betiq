@@ -42,6 +42,7 @@ import { PickCard } from "@/components/dashboard/pick-card";
 import { PickListSkeleton, PickTabEmpty } from "@/components/dashboard/pick-list-skeleton";
 import { WonParlaysHistory } from "@/components/dashboard/won-parlays-history";
 import { BetRecords } from "@/components/dashboard/bet-records";
+import { PaperTradingPanel } from "@/components/dashboard/paper-trading-panel";
 import {
   PerformanceDashboard,
   type SnapshotView,
@@ -713,6 +714,9 @@ export default function Home() {
             </button>
           </div>
         )}
+
+        {/* Paper trading panel — owner-only. Shows € bankroll, P&L, ML status */}
+        {isOwner && <PaperTradingPanel />}
 
         {/* Date navigator */}
         <Card className="overflow-hidden">

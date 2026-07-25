@@ -14,12 +14,15 @@ import { runAllScrapers } from "@/lib/scrapers/orchestrator";
 import { generatePredictionsForDate } from "@/lib/prediction/engine";
 import { buildAndPersistParlays } from "@/lib/confidence/engine";
 import { runFeedbackLoopForUnprocessedDates } from "@/lib/learning/feedback";
+import { applyProfitDrivenWeightAdjustment } from "@/lib/learning/profit-ml";
+import { autoPlaceTopBetsForDate } from "@/lib/audit/paper-trading";
 import { enrichMatchContext } from "@/lib/scheduler/enrich";
 import { brusselsDateString } from "@/lib/time/brussels";
 
 export interface PipelineResult {
   date: string;
   feedback: { datesProcessed: string[] };
+  profitMl?: { sourcesAdjusted: number; avgWeightDelta: number };
   scrape: { matchesStored: number; predictionsStored: number };
   enrichment: {
     matchesProcessed: number;
@@ -35,6 +38,13 @@ export interface PipelineResult {
     highRisk: unknown | null;
     megaOdds: unknown | null;
     skipped?: boolean;
+  };
+  /** Paper-trading auto-placement result (null if skipped — e.g. halted state). */
+  paperTrading?: {
+    placed: number;
+    totalStakedEur: number;
+    bankrollState: string;
+    reason: string;
   };
   startedAt: Date;
   finishedAt: Date;
@@ -62,6 +72,21 @@ export async function runDailyPipeline(
     // 1. Feedback loop — process any past unprocessed matches
     const feedback = await runFeedbackLoopForUnprocessedDates();
 
+    // 1b. Profit-driven ML weight adjustment — runs AFTER the accuracy-based
+    //     feedback loop so the two signals compose. Learns from realized P&L
+    //     which sources actually make us money (vs. just being "correct").
+    //     Best-effort: errors are swallowed so they never block the pipeline.
+    let profitMl: { sourcesAdjusted: number; avgWeightDelta: number } | undefined;
+    try {
+      const mlResult = await applyProfitDrivenWeightAdjustment();
+      profitMl = {
+        sourcesAdjusted: mlResult.sourcesAdjusted,
+        avgWeightDelta: mlResult.avgWeightDelta,
+      };
+    } catch (mlErr) {
+      console.warn("[pipeline] profit-ML adjustment failed:", mlErr);
+    }
+
     // 2. Scrape (force flag controls whether raw predictions get overwritten)
     const scrape = await runAllScrapers(dateStr, { force });
 
@@ -78,13 +103,33 @@ export async function runDailyPipeline(
     //    wiped & rebuilt)
     const parlays = await buildAndPersistParlays(dateStr, { force });
 
+    // 5b. Paper-trading auto-placement — after parlays are built, the
+    //     stake ledger has fresh "recommended" rows. Auto-place the top-N
+    //     by expected value, respecting all risk gates. This is the
+    //     virtual-money "betting bot" that turns model output into
+    //     tracked P&L. Best-effort: errors are swallowed.
+    let paperTrading: PipelineResult["paperTrading"];
+    try {
+      const pt = await autoPlaceTopBetsForDate(dateStr);
+      paperTrading = {
+        placed: pt.placed.length,
+        totalStakedEur: pt.totalStakedEur,
+        bankrollState: pt.bankrollState,
+        reason: pt.reason,
+      };
+    } catch (ptErr) {
+      console.warn("[pipeline] paper-trading auto-place failed:", ptErr);
+    }
+
     return {
       date: dateStr,
       feedback,
+      profitMl,
       scrape,
       enrichment,
       predictions,
       parlays,
+      paperTrading,
       startedAt,
       finishedAt: new Date(),
     };
@@ -92,6 +137,7 @@ export async function runDailyPipeline(
     return {
       date: dateStr,
       feedback: { datesProcessed: [] },
+      profitMl: undefined,
       scrape: { matchesStored: 0, predictionsStored: 0 },
       enrichment: {
         matchesProcessed: 0,
