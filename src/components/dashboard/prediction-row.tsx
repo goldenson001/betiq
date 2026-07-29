@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "@/lib/utils";
-import { confidenceColor, confidenceBg, formatOdds, edgeColor, marketLabel, selectionLabel, formatKelly, formatClv, clvColor } from "@/lib/dashboard/format";
+import { confidenceColor, formatOdds, edgeColor, marketLabel, selectionLabel, formatKelly, formatClv, clvColor } from "@/lib/dashboard/format";
 
 export interface PredictionView {
   id: string;
@@ -74,7 +74,7 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
   const isSafe = p.isSafePick === true;
   const isSafeHighOdds = p.isSafeHighOdds === true;
   const hasKelly = p.recommendedStake !== undefined && p.recommendedStake !== null && p.recommendedStake > 0;
-  const hasClv = p.clv !== undefined && p.clv !== null;
+  const hasClv = p.clv !== undefined && p.clv !== null && p.clv !== 0;
   const consensus = p.consensusSources ?? 0;
   const hasDisagreement = p.disagreement !== undefined && p.disagreement !== null;
   // Coverage flag — stubs are dimmed to indicate low signal quality
@@ -84,19 +84,15 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
   const hasBestBook = !!p.bestBook;
   const booksShopped = p.booksShopped ?? 0;
   const shopSavingsPct = p.shopSavingsPct ?? 0;
-  // EV per €1 staked = (p × odds) − 1 (positive = +EV)
+  // EV per €1 staked = (p × odds) − 1 (positive = +EV). Same number as edge,
+  // just expressed in cents per €1 — shown only on lg+ to avoid duplicating
+  // the Edge column on small screens.
   const evPerUnit = p.bookOdds && p.bookOdds > 1 ? p.probability * p.bookOdds - 1 : null;
-  // Hold % = bookmaker margin = (1/bookOdds + 1/fairOdds_complement) ... approximated as
-  // the gap between fair odds and book odds as a fraction of fair odds.
-  const holdPct = p.bookOdds && p.bookOdds > 1 && p.fairOdds > 1
-    ? Math.max(0, (1 / p.bookOdds - 1 / p.fairOdds))
-    : null;
   return (
     <div
       className={cn(
-        "flex items-center gap-2 px-2.5 rounded-md border border-border/50 transition-colors hover:bg-accent/30",
-        compact ? "py-1.5" : "py-2",
-        isTop && "bg-primary/5 border-primary/40",
+        "flex items-center gap-2 px-2 rounded-md border border-border/50 transition-colors hover:bg-accent/30",
+        compact ? "py-1" : "py-1.5",
         isSafeHighOdds && "bg-cyan-500/5 border-cyan-500/40 ring-1 ring-cyan-400/30",
         isValue && !isSafeHighOdds && "ring-1 ring-amber-400/40",
         isSafe && !isTop && !isSafeHighOdds && "bg-emerald-500/5 border-emerald-500/30",
@@ -105,8 +101,9 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
       title={isStub ? "Stub prediction — no scraper data. Treat with skepticism." : undefined}
     >
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">
+        {/* Compact header: market + key badges on one line */}
+        <div className="flex items-center gap-1 flex-wrap">
+          <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide truncate">
             {marketLabel(p.market)}
           </span>
           {isStub && (
@@ -119,17 +116,12 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
               INFERRED
             </span>
           )}
-          {isTop && (
-            <span className="text-[9px] font-bold uppercase tracking-wider text-primary-foreground bg-primary px-1 py-0.5 rounded">
-              Top
-            </span>
-          )}
           {isSafeHighOdds && (
             <span className="text-[9px] font-bold uppercase tracking-wider text-cyan-950 bg-cyan-400 px-1 py-0.5 rounded">
               SAFE HI-ODDS
             </span>
           )}
-          {isSafe && (
+          {isSafe && !isSafeHighOdds && (
             <span className="text-[9px] font-bold uppercase tracking-wider text-emerald-950 bg-emerald-400 px-1 py-0.5 rounded">
               SAFE
             </span>
@@ -139,19 +131,18 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
               VALUE
             </span>
           )}
+          {/* High-consensus badge: only when 3+ sources agree */}
           {consensus >= 3 && (
             <span className="text-[9px] font-bold uppercase tracking-wider text-purple-950 bg-purple-300 px-1 py-0.5 rounded">
-              {consensus}× CONSENSUS
+              {consensus}×
             </span>
           )}
-          {/* C2: Source disagreement indicator */}
           {hasDisagreement && <DisagreementIndicator disagreement={p.disagreement!} />}
           {hasKelly && (
             <span className="text-[9px] font-bold uppercase tracking-wider text-blue-950 bg-blue-300 px-1 py-0.5 rounded">
               STAKE {formatKelly(p.recommendedStake)}
             </span>
           )}
-          {/* Line-shopping badge: best book + books compared + shop savings */}
           {hasBestBook && !isStub && (
             <span
               className="text-[9px] font-bold uppercase tracking-wider text-emerald-950 bg-emerald-300 px-1 py-0.5 rounded"
@@ -174,10 +165,25 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
           {selectionLabel(p.market, p.selection)}
         </div>
       </div>
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-        {/* EV per €1 — the headline number pros look at */}
-        {evPerUnit !== null && (
-          <div className="text-right hidden lg:block w-14" title="Expected value per €1 staked">
+      {/* Right side — show only the most essential numbers on small screens,
+          progressively revealing more on wider viewports.
+          Default (mobile): Odds + Conf.
+          sm+:                + Edge
+          md+:                + CLV
+          lg+:                + EV/€1
+          xl+:                (Hold% dropped — it's a per-book metric that
+                             wasn't actionable on a single-outcome view) */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {hasClv && (
+          <div className="text-right hidden md:block w-10" title="Closing Line Value — did we beat the closing line?">
+            <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">CLV</div>
+            <div className={cn("text-xs font-mono font-semibold tabular-nums", clvColor(p.clv))}>
+              {formatClv(p.clv)}
+            </div>
+          </div>
+        )}
+        {evPerUnit !== null && Math.abs(evPerUnit) > 0.001 && (
+          <div className="text-right hidden lg:block w-12" title="Expected value per €1 staked">
             <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">EV/€1</div>
             <div className={cn(
               "text-xs font-mono font-semibold tabular-nums",
@@ -187,30 +193,13 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
             </div>
           </div>
         )}
-        {/* Hold % — bookmaker margin */}
-        {holdPct !== null && holdPct > 0 && (
-          <div className="text-right hidden xl:block w-12" title="Bookmaker margin (vig)">
-            <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">Hold</div>
-            <div className="text-xs font-mono font-semibold tabular-nums text-muted-foreground">
-              {(holdPct * 100).toFixed(1)}%
-            </div>
-          </div>
-        )}
-        {hasClv && (
-          <div className="text-right hidden md:block w-12">
-            <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">CLV</div>
-            <div className={cn("text-xs font-mono font-semibold tabular-nums", clvColor(p.clv))}>
-              {formatClv(p.clv)}
-            </div>
-          </div>
-        )}
         <div className="text-right">
           <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">Odds</div>
           <div className="text-xs sm:text-sm font-mono font-semibold tabular-nums">
             {formatOdds(p.bookOdds)}
           </div>
         </div>
-        <div className="text-right hidden sm:block w-12">
+        <div className="text-right hidden sm:block w-10">
           <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">Edge</div>
           <div className={cn("text-xs font-mono font-semibold tabular-nums", edgeColor(p.edge))}>
             {p.edge !== null && p.edge !== undefined
@@ -218,17 +207,11 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
               : "—"}
           </div>
         </div>
-        <div className="text-right w-11">
+        <div className="text-right w-9">
           <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">Conf.</div>
-          <div className={cn("text-sm font-bold tabular-nums leading-tight", confidenceColor(p.confidence))}>
+          <div className={cn("text-xs sm:text-sm font-bold tabular-nums leading-tight", confidenceColor(p.confidence))}>
             {p.confidence}%
           </div>
-        </div>
-        <div className="w-1.5 h-7 rounded-full bg-muted overflow-hidden hidden sm:block">
-          <div
-            className={cn("h-full transition-all", confidenceBg(p.confidence))}
-            style={{ width: `${p.confidence}%` }}
-          />
         </div>
       </div>
     </div>

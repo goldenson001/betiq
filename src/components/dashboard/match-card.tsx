@@ -1,8 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { ChevronRight, Clock } from "lucide-react";
+import { ChevronRight, ChevronDown, Clock } from "lucide-react";
 import { PredictionRow, type PredictionView } from "./prediction-row";
 import { cn } from "@/lib/utils";
 
@@ -46,7 +47,15 @@ const MARKET_ORDER = [
   "bet_builder",
 ];
 
+// How many secondary picks (besides the top pick) to show by default.
+// The rest are hidden behind a "Show all N markets" toggle.
+// 3 secondary + 1 top = 4 picks visible by default — enough to convey the
+// model's view without overwhelming the user. The full list is one click away.
+const VISIBLE_SECONDARY_PICKS = 3;
+
 export function MatchCard({ match, onOpen }: MatchCardProps) {
+  const [expanded, setExpanded] = useState(false);
+
   const top = match.predictions.find((p) => p.isTopPick);
   const sorted = [...match.predictions].sort(
     (a, b) => MARKET_ORDER.indexOf(a.market) - MARKET_ORDER.indexOf(b.market) || b.confidence - a.confidence
@@ -54,9 +63,6 @@ export function MatchCard({ match, onOpen }: MatchCardProps) {
   const hasResult = match.status === "finished" && match.homeScore !== null && match.awayScore !== null;
   const isLive = match.status === "live" && match.homeScore !== null && match.awayScore !== null;
   // Defensive: never render a score for scheduled / postponed / cancelled matches.
-  // Even if a scraper bug (or stale DB row) leaks homeScore=0/awayScore=0 into
-  // a scheduled match, the UI must NOT show it as a real score. Only live and
-  // finished matches are allowed to display a score block.
   const hasScore =
     match.homeScore !== null &&
     match.awayScore !== null &&
@@ -67,10 +73,27 @@ export function MatchCard({ match, onOpen }: MatchCardProps) {
       : 0;
   const valueBetsCount = match.predictions.filter((p) => p.isValueBet).length;
 
+  // Secondary picks — prioritize safe-high-odds → safe → value, then by
+  // confidence. This surfaces the model's strongest non-top calls without
+  // flooding the card with all 15 markets.
+  const secondary = sorted
+    .filter((p) => !p.isTopPick)
+    .sort((a, b) => {
+      const scoreA = (a.isSafeHighOdds ? 1000 : 0) + (a.isSafePick ? 100 : 0) + (a.isValueBet ? 10 : 0) + a.confidence;
+      const scoreB = (b.isSafeHighOdds ? 1000 : 0) + (b.isSafePick ? 100 : 0) + (b.isValueBet ? 10 : 0) + b.confidence;
+      return scoreB - scoreA;
+    });
+  const visibleSecondary = expanded ? secondary : secondary.slice(0, VISIBLE_SECONDARY_PICKS);
+  const hiddenCount = secondary.length - VISIBLE_SECONDARY_PICKS;
+
+  // Open match detail when clicking on the card body, but NOT when clicking
+  // the expand toggle (which has its own onClick that stops propagation).
+  const openMatch = () => onOpen(match);
+
   return (
     <Card
       className="overflow-hidden cursor-pointer hover:border-primary/40 hover:shadow-md transition-all"
-      onClick={() => onOpen(match)}
+      onClick={openMatch}
     >
       <CardHeader className="pb-2 pt-3 px-4 bg-muted/30">
         <div className="flex items-center justify-between gap-2">
@@ -88,9 +111,6 @@ export function MatchCard({ match, onOpen }: MatchCardProps) {
                 {valueBetsCount} VALUE
               </Badge>
             )}
-            {/* Status-only indicator — the actual score lives in the center
-                score-block below (between the team names). Showing the score
-                in BOTH the header pill and the center block was redundant. */}
             {hasResult && (
               <Badge variant="secondary" className="text-[10px] font-semibold">
                 FT
@@ -207,53 +227,31 @@ export function MatchCard({ match, onOpen }: MatchCardProps) {
           } catch { return null; }
         })()}
 
-        {/* Average confidence bar */}
-        <div className="flex items-center gap-2 mb-3 text-[10px]">
-          <span className="text-muted-foreground uppercase tracking-wider">Avg Conf.</span>
-          <div className="flex-1 h-1 bg-muted rounded-full overflow-hidden">
-            <div
-              className={cn(
-                "h-full transition-all",
-                avgConfidence >= 75 ? "bg-emerald-500" : avgConfidence >= 60 ? "bg-lime-500" : avgConfidence >= 45 ? "bg-amber-500" : "bg-rose-500"
-              )}
-              style={{ width: `${avgConfidence}%` }}
-            />
-          </div>
-          <span className="font-bold tabular-nums">{avgConfidence}%</span>
-          <span className="text-muted-foreground">·</span>
-          <span className="text-muted-foreground">{match.predictions.length} markets</span>
-        </div>
-
-        {/* D3: Research alignment indicator — shows whether the 1X2 / O-U /
-            BTTS picks all point the same direction (coherent model output).
-            When all three top picks agree (e.g. strong home + under + BTTS-no
-            = defensive home win), the card gets a green "aligned" chip.
-            When picks disagree (e.g. strong home + over + BTTS-yes = high-
-            scoring home, which is also coherent), still aligned. When 1X2
-            says home but BTTS says no while O/U says over → contradictory,
-            flag as "scattered" so the user knows to be cautious. */}
+        {/* Alignment indicator — replaces the old avg-confidence bar to save
+            vertical space. The avg confidence was a weak signal anyway (an
+            "average" of 15 markets isn't actionable). The alignment indicator
+            tells the user whether the model's 1X2 / O-U / BTTS picks form a
+            coherent story. */}
         {(() => {
           const pick1x2 = match.predictions.find((p) => p.market === "1x2");
           const pickOu25 = match.predictions.find((p) => p.market === "ou25");
           const pickBtts = match.predictions.find((p) => p.market === "btts");
           if (!pick1x2 || !pickOu25 || !pickBtts) return null;
-          // Coherence: "home win + under + BTTS no" is a defensive pattern;
-          // "home win + over + BTTS yes" is an aggressive pattern. Both are
-          // internally consistent. Mixed signals (home + over + BTTS no, or
-          // home + under + BTTS yes) are scattered.
-          const sel1x2 = pick1x2.selection;  // "1" / "X" / "2"
-          const selOu = pickOu25.selection;  // "over" / "under"
-          const selBtts = pickBtts.selection; // "yes" / "no"
+          const sel1x2 = pick1x2.selection;
+          const selOu = pickOu25.selection;
+          const selBtts = pickBtts.selection;
           const aggressive = selOu === "over" && selBtts === "yes";
           const defensive = selOu === "under" && selBtts === "no";
           const aligned = aggressive || defensive;
+          const sideLabel = sel1x2 === "1" ? "Home" : sel1x2 === "2" ? "Away" : "Draw";
           if (!aligned) {
             return (
               <div className="flex items-center gap-1.5 mb-2 text-[10px] text-amber-700 dark:text-amber-300">
                 <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500" />
                 <span className="uppercase tracking-wider font-semibold">
-                  Mixed signals · {sel1x2 === "1" ? "Home" : sel1x2 === "2" ? "Away" : "Draw"} + {selOu} + BTTS {selBtts}
+                  Mixed signals · {sideLabel} + {selOu} + BTTS {selBtts}
                 </span>
+                <span className="text-muted-foreground ml-auto">{match.predictions.length} mkts</span>
               </div>
             );
           }
@@ -261,27 +259,61 @@ export function MatchCard({ match, onOpen }: MatchCardProps) {
             <div className="flex items-center gap-1.5 mb-2 text-[10px] text-emerald-700 dark:text-emerald-300">
               <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500" />
               <span className="uppercase tracking-wider font-semibold">
-                Aligned · {defensive ? "defensive" : "high-scoring"} {sel1x2 === "1" ? "home" : sel1x2 === "2" ? "away" : "draw"}
+                Aligned · {defensive ? "defensive" : "high-scoring"} {sideLabel.toLowerCase()}
               </span>
+              <span className="text-muted-foreground ml-auto">{match.predictions.length} mkts</span>
             </div>
           );
         })()}
 
-        {/* Top pick — always shown prominently */}
+        {/* HERO top pick — visually distinct from secondary picks */}
         {top && (
-          <div className="mb-2">
+          <div
+            className="mb-2 rounded-md border border-primary/40 bg-primary/5 px-2.5 py-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="text-[9px] uppercase tracking-wider text-primary font-bold mb-1 flex items-center gap-1">
+              <span className="inline-block w-1 h-1 rounded-full bg-primary" />
+              Top Pick
+            </div>
             <PredictionRow p={top} />
           </div>
         )}
 
-        {/* ALL other market predictions — show every market, no truncation */}
-        <div className="space-y-1">
-          {sorted
-            .filter((p) => !p.isTopPick)
-            .map((p) => (
-              <PredictionRow key={p.id} p={p} compact />
-            ))}
+        {/* Secondary picks — limited to VISIBLE_SECONDARY_PICKS by default */}
+        <div className="space-y-1" onClick={(e) => e.stopPropagation()}>
+          {visibleSecondary.map((p) => (
+            <PredictionRow key={p.id} p={p} compact />
+          ))}
         </div>
+
+        {/* Expand / collapse toggle for the remaining markets */}
+        {!expanded && hiddenCount > 0 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded(true);
+            }}
+            className="mt-2 w-full text-[10px] uppercase tracking-wider font-semibold text-muted-foreground hover:text-foreground hover:bg-accent/30 rounded py-1.5 flex items-center justify-center gap-1 transition-colors"
+          >
+            <ChevronDown className="h-3 w-3" />
+            Show {hiddenCount} more market{hiddenCount === 1 ? "" : "s"}
+          </button>
+        )}
+        {expanded && secondary.length > VISIBLE_SECONDARY_PICKS && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded(false);
+            }}
+            className="mt-2 w-full text-[10px] uppercase tracking-wider font-semibold text-muted-foreground hover:text-foreground hover:bg-accent/30 rounded py-1.5 flex items-center justify-center gap-1 transition-colors"
+          >
+            <ChevronDown className="h-3 w-3 rotate-180" />
+            Show less
+          </button>
+        )}
 
       </CardContent>
     </Card>
