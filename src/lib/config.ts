@@ -182,6 +182,12 @@ export const ENGINE_CONFIG = {
   FORM_WEIGHT: num("FORM_WEIGHT", 0.30, 0.0, 1.0),
   POISSON_WEIGHT: num("POISSON_WEIGHT", 0.20, 0.0, 1.0),
   TIPSTER_TIEBREAKER_WEIGHT: num("TIPSTER_TIEBREAKER_WEIGHT", 0.10, 0.0, 0.50),
+  // ── Elo team-strength prior weight (4th research signal) ───────────────────
+  // Elo is a bookmaker-independent team-strength signal — especially valuable
+  // when H2H data is sparse (lower leagues, cup games, early season). When H2H
+  // is missing, Elo inherits its weight; otherwise it acts as a minor
+  // corroborating signal overlaid on top (similar to the tipster tiebreaker).
+  ELO_WEIGHT: num("ELO_WEIGHT", 0.10, 0.0, 0.50),
 
   // ── Elo team-strength prior (A2) ───────────────────────────────────────────
   // K-factor for Elo updates (higher = more volatile). 20 is standard for

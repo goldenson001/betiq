@@ -506,12 +506,14 @@ export interface SourceMLInfo {
   calibrationB: number;
 }
 
-/** Load all sources into a Map for O(1) lookup during parlay building. */
+/** Load all sources into a Map for O(1) lookup during parlay building.
+ *  Map is keyed by BOTH source.id (cuid) and source.name, so callers can
+ *  resolve from either identifier. */
 export async function loadSourceMLInfo(): Promise<Map<string, SourceMLInfo>> {
   const sources = await db.source.findMany();
   const map = new Map<string, SourceMLInfo>();
   for (const s of sources) {
-    map.set(s.name, {
+    const info: SourceMLInfo = {
       sourceId: s.id,
       name: s.name,
       weight: s.weight,
@@ -519,7 +521,10 @@ export async function loadSourceMLInfo(): Promise<Map<string, SourceMLInfo>> {
       clv30d: s.clv30d,
       calibrationA: s.calibrationA,
       calibrationB: s.calibrationB,
-    });
+    };
+    // Key by both id (cuid) and name — engine emits id, older code paths may use name.
+    map.set(s.id, info);
+    map.set(s.name, info);
   }
   return map;
 }

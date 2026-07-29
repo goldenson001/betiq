@@ -74,7 +74,7 @@ const EMA_ALPHA = Number(process.env.PROFIT_ML_EMA_ALPHA ?? 0.3);
 /** Window of settled stakes to look back over (default 90 days). */
 const LOOKBACK_DAYS = Number(process.env.PROFIT_ML_LOOKBACK_DAYS ?? 90);
 /** Minimum samples before profit-driven adjustment kicks in. */
-const MIN_SAMPLES = Number(process.env.PROFIT_ML_MIN_SAMPLES ?? 5);
+const MIN_SAMPLES = Number(process.env.PROFIT_ML_MIN_SAMPLES ?? 20);
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Math helpers
@@ -278,16 +278,21 @@ export async function applyProfitDrivenWeightAdjustment(): Promise<ProfitMlResul
     };
   }
 
-  // Hydrate source names + current weights
+  // Hydrate source names + current weights. legsJson may carry either
+  // source.id (cuid, new engine) or source.name (legacy entries) in the
+  // `sourceId` slot — look up by both.
   const sourceIds = qualified.map((a) => a.sourceId);
   const sources: Array<{ id: string; name: string; displayName: string; weight: number }> =
     await db.source.findMany({
-      where: { id: { in: sourceIds } },
+      where: { OR: [{ id: { in: sourceIds } }, { name: { in: sourceIds } }] },
       select: { id: true, name: true, displayName: true, weight: true },
     });
-  const sourceById = new Map<string, { id: string; name: string; displayName: string; weight: number }>(
-    sources.map((s) => [s.id, s])
-  );
+  // Map by both id and name so we can resolve either form
+  const sourceById = new Map<string, { id: string; name: string; displayName: string; weight: number }>();
+  for (const s of sources) {
+    sourceById.set(s.id, s);
+    sourceById.set(s.name, s);
+  }
 
   const details: ProfitMlResult["details"] = [];
   let totalDelta = 0;

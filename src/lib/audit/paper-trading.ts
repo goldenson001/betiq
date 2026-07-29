@@ -308,6 +308,27 @@ export interface PnlSummary {
     sourcesAdjusted: number;
     avgWeightDelta: number;
   };
+  /** ── Quant-trading metrics (CLV, profit factor, Sharpe, max DD, yield) ──
+   *  These are the metrics professional bettors and tipster-trackers use to
+   *  judge skill. CLV is the single best predictor of long-run profitability
+   *  (it measures edge vs the closing line, independent of short-term variance).
+   *  Profit factor > 1.5 is good, > 2.0 is strong. Sharpe > 1.0 is good,
+   *  > 2.0 is very good. Yield is profit / total staked (per-bet ROI).
+   */
+  metrics: {
+    /** Mean CLV across all settled bets (positive = beats closing line). */
+    avgClv: number;
+    /** Profit factor = gross profit / gross loss. >=1.5 good, >=2.0 strong. */
+    profitFactor: number;
+    /** Sharpe ratio of daily P&L (mean / stdev). >=1.0 good, >=2.0 very good. */
+    sharpe: number;
+    /** Maximum drawdown from peak bankroll (worst peak-to-trough swing). */
+    maxDrawdownPct: number;
+    /** Yield = total profit / total staked (per-bet ROI). Different from totalRoi. */
+    yieldPct: number;
+    /** Total bets placed (settled + open). */
+    totalBets: number;
+  };
 }
 
 /**
@@ -329,6 +350,7 @@ export async function getPnlSummary(): Promise<PnlSummary> {
       actualReturn: true,
       won: true,
       matchDate: true,
+      pickAuditId: true,
     },
   });
   const realizedStaked = settled.reduce((s, x) => s + x.stakeAmount, 0);
@@ -340,20 +362,42 @@ export async function getPnlSummary(): Promise<PnlSummary> {
   const winRate = wonBets + lostBets > 0 ? wonBets / (wonBets + lostBets) : 0;
 
   // ── Unrealized P&L (placed, not settled) ──────────────────────────────
+  // Pull the parlay's combinedProbability from PickAudit (via parlayId) so we
+  // can compute a proper expected return = stake × odds × P(win). This replaces
+  // the old 0.5-implied-probability proxy.
   const open = await db.stakeLedger.findMany({
     where: { status: "placed" },
-    select: { stakeAmount: true, combinedOdds: true },
+    select: {
+      stakeAmount: true,
+      combinedOdds: true,
+      parlayId: true,
+      pickAuditId: true,
+    },
   });
   const atRisk = open.reduce((s, x) => s + x.stakeAmount, 0);
-  // Expected return = sum over open bets of stake × odds × win_probability.
-  // We don't have per-bet win probability handy here, so use a conservative
-  // 50% implied probability proxy (i.e., expected return = avg of full payout
-  // and zero). This is just for display — actual settlement will use real
-  // outcomes.
-  const expectedReturn = open.reduce(
-    (s, x) => s + x.stakeAmount * x.combinedOdds * 0.5,
-    0
-  );
+
+  // Look up combinedProbability for each open bet via PickAudit
+  const openAuditIds = open.map((o) => o.pickAuditId).filter((id): id is string => !!id);
+  const openAudits = openAuditIds.length > 0
+    ? await db.pickAudit.findMany({
+        where: { id: { in: openAuditIds } },
+        select: { id: true, combinedProbability: true, mlAdjustedProbability: true },
+      })
+    : [];
+  const probByAuditId = new Map<string, number>();
+  for (const a of openAudits) {
+    // Prefer mlAdjustedProbability (calibrated) over raw combinedProbability
+    probByAuditId.set(a.id, a.mlAdjustedProbability ?? a.combinedProbability ?? 0.5);
+  }
+
+  const expectedReturn = open.reduce((s, x) => {
+    let prob = 0.5;
+    if (x.pickAuditId) {
+      const looked = probByAuditId.get(x.pickAuditId);
+      if (typeof looked === "number") prob = looked;
+    }
+    return s + x.stakeAmount * x.combinedOdds * prob;
+  }, 0);
 
   // ── Today's snapshot ──────────────────────────────────────────────────
   const todayStakes = await db.stakeLedger.findMany({
@@ -438,18 +482,21 @@ export async function getPnlSummary(): Promise<PnlSummary> {
     }
   }
 
-  // Hydrate source names + current weights. Use explicit typing because
-  // Prisma's `select` inference sometimes collapses to `{}` in this build.
+  // Hydrate source names. legsJson may carry either source.id (cuid, new engine)
+  // or source.name (legacy entries) in the `sourceId` slot — look up by both.
   const sourceIds = Array.from(sourcePnl.keys());
   const sources: Array<{ id: string; name: string; displayName: string }> = sourceIds.length > 0
     ? await db.source.findMany({
-        where: { id: { in: sourceIds } },
+        where: { OR: [{ id: { in: sourceIds } }, { name: { in: sourceIds } }] },
         select: { id: true, name: true, displayName: true },
       })
     : [];
-  const sourceNameById = new Map<string, string>(
-    sources.map((s) => [s.id, s.displayName || s.name])
-  );
+  // Map by both id and name so we can resolve either form
+  const sourceNameById = new Map<string, string>();
+  for (const s of sources) {
+    sourceNameById.set(s.id, s.displayName || s.name);
+    sourceNameById.set(s.name, s.displayName || s.name);
+  }
 
   const perSource = Array.from(sourcePnl.entries())
     .map(([sid, e]) => {
@@ -478,6 +525,103 @@ export async function getPnlSummary(): Promise<PnlSummary> {
   const totalRoi = PAPER_BANKROLL_INITIAL_EUR > 0
     ? totalProfit / PAPER_BANKROLL_INITIAL_EUR
     : 0;
+
+  // ── Quant-trading metrics ─────────────────────────────────────────────
+  // CLV: mean CLV across all settled bets. We pull this from PickAudit
+  // (parlays don't have CLV directly — we approximate using the average CLV
+  // of all legs in each settled parlay).
+  const settledAuditIds = settled
+    .map((s) => s.pickAuditId)
+    .filter((id): id is string => !!id);
+  const settledAudits = settledAuditIds.length > 0
+    ? await db.pickAudit.findMany({
+        where: { id: { in: settledAuditIds } },
+        select: { id: true, legsJson: true },
+      })
+    : [];
+  // For each settled audit, parse legsJson and pull per-leg CLV from
+  // linked Prediction rows. This is expensive but bounded (≤500 settled).
+  const legPredictionIds = new Set<string>();
+  for (const a of settledAudits) {
+    try {
+      const legs = JSON.parse(a.legsJson) as Array<{ predictionId?: string }>;
+      for (const leg of legs) {
+        if (leg.predictionId) legPredictionIds.add(leg.predictionId);
+      }
+    } catch { /* malformed — skip */ }
+  }
+  const legPredictions = legPredictionIds.size > 0
+    ? await db.prediction.findMany({
+        where: { id: { in: Array.from(legPredictionIds) } },
+        select: { id: true, clv: true },
+      })
+    : [];
+  const clvById = new Map<string, number | null>();
+  for (const p of legPredictions) {
+    clvById.set(p.id, p.clv);
+  }
+  let clvSum = 0;
+  let clvN = 0;
+  for (const a of settledAudits) {
+    try {
+      const legs = JSON.parse(a.legsJson) as Array<{ predictionId?: string }>;
+      const legClvs: number[] = [];
+      for (const leg of legs) {
+        if (leg.predictionId) {
+          const clv = clvById.get(leg.predictionId);
+          if (typeof clv === "number") legClvs.push(clv);
+        }
+      }
+      if (legClvs.length > 0) {
+        const avgLegClv = legClvs.reduce((s, x) => s + x, 0) / legClvs.length;
+        clvSum += avgLegClv;
+        clvN++;
+      }
+    } catch { /* skip */ }
+  }
+  const avgClv = clvN > 0 ? clvSum / clvN : 0;
+
+  // Profit factor = gross profit / gross loss (absolute)
+  let grossProfit = 0;
+  let grossLoss = 0;
+  for (const s of settled) {
+    const profit = (s.actualReturn ?? 0) - s.stakeAmount;
+    if (profit > 0) grossProfit += profit;
+    else grossLoss += -profit;
+  }
+  const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? Infinity : 0);
+
+  // Sharpe ratio of daily P&L (mean / stdev), annualized to ~365 betting days
+  const snapshots = await db.bankrollSnapshot.findMany({
+    orderBy: { date: "asc" },
+    take: 90,
+    select: { totalProfit: true },
+  });
+  let sharpe = 0;
+  if (snapshots.length >= 5) {
+    const profits = snapshots.map((s) => s.totalProfit);
+    const mean = profits.reduce((s, x) => s + x, 0) / profits.length;
+    const variance = profits.reduce((s, x) => s + (x - mean) ** 2, 0) / profits.length;
+    const stdev = Math.sqrt(variance);
+    sharpe = stdev > 0 ? (mean / stdev) * Math.sqrt(365) : 0;
+  }
+
+  // Max drawdown from snapshots — bankroll-based, single source of truth
+  let maxDrawdownPct = 0;
+  const bankrollSnaps = await db.bankrollSnapshot.findMany({
+    orderBy: { date: "asc" },
+    take: 365,
+    select: { bankroll: true, peakBankroll: true },
+  });
+  let peak = PAPER_BANKROLL_INITIAL_EUR;
+  for (const snap of bankrollSnaps) {
+    if (snap.peakBankroll > peak) peak = snap.peakBankroll;
+    const dd = peak > 0 ? (peak - snap.bankroll) / peak : 0;
+    if (dd > maxDrawdownPct) maxDrawdownPct = dd;
+  }
+
+  const yieldPct = realizedStaked > 0 ? realizedProfit / realizedStaked : 0;
+  const totalBets = settled.length + open.length;
 
   return {
     bankrollEur: bankrollState.bankroll,
@@ -517,6 +661,14 @@ export async function getPnlSummary(): Promise<PnlSummary> {
       lastUpdatedAt: mlState?.updatedAt?.toISOString() ?? null,
       sourcesAdjusted: mlSourcesAdjusted?.value ?? 0,
       avgWeightDelta: mlAvgDelta?.value ?? 0,
+    },
+    metrics: {
+      avgClv,
+      profitFactor: profitFactor === Infinity ? 99 : profitFactor,
+      sharpe,
+      maxDrawdownPct,
+      yieldPct,
+      totalBets,
     },
   };
 }

@@ -174,6 +174,16 @@ model Match {
   awayVenueForm String?
   restDaysHome  Int?
   restDaysAway  Int?
+  // ── D3: Injuries + Weather + multi-book line shopping ─────────────────────
+  // injuriesJson:    serialized MatchInjuryReport (per-team player injuries +
+  //                  impact scores). Fetched from ESPN site API.
+  // weatherJson:     serialized MatchWeather (temp, wind, precip, WMO code).
+  // bestBookOddsJson: serialized BestBookOdds — best price across 8-15 books
+  //                  per market outcome, from The Odds API. Used for true
+  //                  line shopping in the engine.
+  injuriesJson     String?
+  weatherJson      String?
+  bestBookOddsJson String?
   resultProcessed Boolean @default(false)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -231,6 +241,18 @@ model Prediction {
   recommendedStake Float?
   // ── Closing Line Value for this individual prediction ─────────────────────
   clv             Float?
+  // ── Coverage signal — distinguishes real-signal picks from synthesized stubs ──
+  // "real"     = at least one scraper provided data for this market
+  // "inferred" = derived from a related market (e.g. DC from 1X2) — usable but secondary
+  // "stub"     = synthesized fallback with no source data — excluded from feedback + UI
+  coverage        String  @default("real")
+  // ── Line shopping metadata ─────────────────────────────────────────────────
+  // bestBook:        bookmaker offering the best price for this pick
+  // booksShopped:    count of books compared
+  // shopSavingsPct:  edge gained vs the median-book price (line-shopping value)
+  bestBook         String?
+  booksShopped     Int     @default(0)
+  shopSavingsPct   Float   @default(0)
   sourcesJson String?
   evaluated   Boolean  @default(false)
   correct     Boolean?
@@ -242,6 +264,7 @@ model Prediction {
   @@index([isTopPick])
   @@index([isSafePick])
   @@index([isSafeHighOdds])
+  @@index([coverage])
 }
 
 model Parlay {

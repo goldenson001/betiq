@@ -222,6 +222,18 @@ model Prediction {
   kellyFraction   Float?
   recommendedStake Float?
   clv             Float?
+  // ── Coverage signal — distinguishes real-signal picks from synthesized stubs ──
+  // "real"     = at least one scraper provided data for this market
+  // "inferred" = derived from a related market (e.g. DC from 1X2) — usable but secondary
+  // "stub"     = synthesized fallback with no source data — excluded from feedback + UI
+  coverage        String  @default("real")
+  // ── Line shopping metadata ─────────────────────────────────────────────────
+  // bestBook:        bookmaker offering the best price for this pick
+  // booksShopped:    count of books compared
+  // shopSavingsPct:  edge gained vs the median-book price (line-shopping value)
+  bestBook         String?
+  booksShopped     Int     @default(0)
+  shopSavingsPct   Float   @default(0)
   sourcesJson String?
   evaluated   Boolean  @default(false)
   correct     Boolean?
@@ -233,6 +245,7 @@ model Prediction {
   @@index([isTopPick])
   @@index([isSafePick])
   @@index([isSafeHighOdds])
+  @@index([coverage])
 }
 
 model Parlay {

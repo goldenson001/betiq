@@ -684,25 +684,34 @@ export async function buildAndPersistParlays(
       });
 
       // Parse sourcesJson to extract per-source probabilities for ML scoring.
-      // sourcesJson format: [{ source: "espn", probability: 0.65, ... }, ...]
+      // sourcesJson format (from engine.ts): [{ sourceId: "cuid", source: "espn", pick: "1x2:1", weight: 0.42 }, ...]
+      // The engine emits sourceId (cuid) when available; for engine-generated
+      // composites (e.g. correct_score from goal model) it emits source: "engine"
+      // with no sourceId — those legs get unscored source ML.
       const sources: LegInput["sources"] = [];
       try {
-        const srcArr = JSON.parse(p.sourcesJson ?? "[]") as Array<{ source?: string; probability?: number }>;
-        // We need SourceMLInfo to look up weight, brier, etc. We'll do that
-        // in a second pass after loading all sources from DB. For now, just
-        // record the source names + raw probabilities.
+        const srcArr = JSON.parse(p.sourcesJson ?? "[]") as Array<{
+          sourceId?: string;
+          source?: string;
+          pick?: string;
+          weight?: number;
+        }>;
         for (const s of srcArr) {
-          if (s.source && typeof s.probability === "number" && s.probability > 0 && s.probability < 1) {
-            sources.push({
-              sourceId: s.source, // temporary — will be replaced with real sourceId
-              weight: 0.5,
-              brier30d: 0.25,
-              clv30d: 0,
-              calibrationA: 1,
-              calibrationB: 0,
-              rawProb: s.probability,
-            });
-          }
+          // Resolve sourceId: prefer the explicit cuid, fall back to name lookup.
+          const sourceId = s.sourceId ?? s.source;
+          if (!sourceId) continue;
+          sources.push({
+            sourceId, // will be reconciled against SourceMLInfo map below
+            weight: typeof s.weight === "number" ? s.weight : 0.5,
+            brier30d: 0.25,
+            clv30d: 0,
+            calibrationA: 1,
+            calibrationB: 0,
+            // Engine's sources array doesn't carry per-source probabilities for
+            // non-1X2 markets. Use the leg's overall probability as a fallback
+            // so the ML calibrator still has a signal to work with.
+            rawProb: p.probability,
+          });
         }
       } catch { /* sourcesJson parse failure — leg will be unscored */ }
 

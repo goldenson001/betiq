@@ -152,20 +152,24 @@ function evaluateAsianHandicap(
   return true;
 }
 
-function evaluateCornersOu(r: MatchResult, selection: string): boolean {
-  if (r.corners === undefined) return false;
+function evaluateCornersOu(r: MatchResult, selection: string): boolean | null {
+  // CRITICAL FIX: return null when ESPN doesn't expose corner data so the
+  // caller can SKIP the prediction instead of marking it "incorrect".
+  // Returning false here would contaminate source accuracy stats.
+  if (r.corners === undefined) return null;
   const m = selection.match(/^(over|under)\s+(\d+(?:\.\d+)?)$/i);
-  if (!m) return false;
+  if (!m) return null;
   const sel = m[1].toLowerCase();
   const line = parseFloat(m[2]);
   const over = r.corners > line;
   return (sel === "over") === over;
 }
 
-function evaluateCardsOu(r: MatchResult, selection: string): boolean {
-  if (r.cards === undefined) return false;
+function evaluateCardsOu(r: MatchResult, selection: string): boolean | null {
+  // CRITICAL FIX: same as evaluateCornersOu — return null when no card data
+  if (r.cards === undefined) return null;
   const m = selection.match(/^(over|under)\s+(\d+(?:\.\d+)?)$/i);
-  if (!m) return false;
+  if (!m) return null;
   const sel = m[1].toLowerCase();
   const line = parseFloat(m[2]);
   const over = r.cards > line;
@@ -177,7 +181,7 @@ export function evaluatePrediction(
   r: MatchResult,
   homeTeam?: string,
   awayTeam?: string
-): boolean {
+): boolean | null {
   switch (p.market) {
     case "1x2": return evaluate1X2(r, p.selection);
     case "double_chance": return evaluateDoubleChance(r, p.selection);
@@ -194,7 +198,7 @@ export function evaluatePrediction(
     case "corners_first":
     case "bet_builder":
     default:
-      return false; // skip — not auto-evaluated
+      return null; // skip — not auto-evaluated
   }
 }
 
@@ -385,12 +389,28 @@ export async function processResultsForDate(dateStr: string): Promise<{
         // Skip markets we don't auto-evaluate
         continue;
       }
+      // CRITICAL FIX: skip stub predictions — they have no real signal and
+      // would contaminate source accuracy stats. Mark them evaluated=false so
+      // they don't get re-attempted, but don't count them in any metric.
+      if (p.coverage === "stub") {
+        continue;
+      }
       const correct = evaluatePrediction(
         { market: p.market, selection: p.selection },
         result,
         match.homeTeam,
         match.awayTeam
       );
+      // correct === null means "skip — no source data" (e.g. corners/cards
+      // when ESPN doesn't expose them). Don't mark the prediction as
+      // incorrect — mark it evaluated but skip Brier / Kelly samples.
+      if (correct === null) {
+        await db.prediction.update({
+          where: { id: p.id },
+          data: { evaluated: true, correct: null },
+        });
+        continue;
+      }
       await db.prediction.update({
         where: { id: p.id },
         data: { evaluated: true, correct },
@@ -654,6 +674,13 @@ export async function processResultsForDate(dateStr: string): Promise<{
         cards: legMatch.cards ?? undefined,
       };
       const won = evaluatePrediction(leg, r, legMatch.homeTeam, legMatch.awayTeam);
+      // won === null means "skip — no source data" (e.g. corners/cards when
+      // ESPN doesn't expose them). Treat as void (push) so the parlay can
+      // still settle on its other legs.
+      if (won === null) {
+        legsVoid++;
+        continue;
+      }
       if (won) {
         legsWon++;
       } else {

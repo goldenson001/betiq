@@ -98,7 +98,23 @@ export interface EnginePrediction {
    * Computed only for markets where sources expose probabilities (1X2).
    */
   disagreement?: number;
-  sources: { source: string; pick: string; weight: number }[];
+  sources: { sourceId?: string; source: string; pick: string; weight: number }[];
+  /**
+   * Coverage signal — distinguishes real-signal picks from synthesized stubs.
+   * - "real"     = at least one scraper provided data for this market
+   * - "inferred" = derived from a related market (e.g. DC from 1X2) — usable but secondary
+   * - "stub"     = synthesized fallback with no source data — excluded from feedback + UI
+   */
+  coverage?: "real" | "inferred" | "stub";
+  /**
+   * Line shopping metadata — populated by resolveBookOdds when bestBookOdds is available.
+   * - bestBook:       bookmaker offering the best price for this pick
+   * - booksShopped:   count of books compared
+   * - shopSavingsPct: edge gained vs the median-book price (line-shopping value)
+   */
+  bestBook?: string;
+  booksShopped?: number;
+  shopSavingsPct?: number;
 }
 
 export interface EngineMatchPrediction {

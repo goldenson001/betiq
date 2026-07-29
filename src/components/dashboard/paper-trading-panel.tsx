@@ -119,6 +119,14 @@ interface PnlSummary {
     sourcesAdjusted: number;
     avgWeightDelta: number;
   };
+  metrics?: {
+    avgClv: number;
+    profitFactor: number;
+    sharpe: number;
+    maxDrawdownPct: number;
+    yieldPct: number;
+    totalBets: number;
+  };
 }
 
 interface PnlHistoryRow {
@@ -259,6 +267,139 @@ function KpiTile({
           <div className="text-[10px] text-muted-foreground truncate">{sub}</div>
         )}
       </div>
+    </div>
+  );
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Monte Carlo ruin forecast sub-panel
+// ──────────────────────────────────────────────────────────────────────────────
+
+interface MonteCarloResponse {
+  ok: boolean;
+  medianMaxDrawdownPct: number;
+  meanMaxDrawdownPct: number;
+  p10MaxDrawdownPct: number;
+  p90MaxDrawdownPct: number;
+  practicalRuinProbability: number;
+  medianFinalBankroll: number;
+  p10FinalBankroll: number;
+  p90FinalBankroll: number;
+  expectedGrowthPerBet: number;
+  samplePath: Array<{ bet: number; bankroll: number; peak: number }>;
+  inputs: {
+    winProbability: number;
+    averageOdds: number;
+    kellyFraction: number;
+    perBetCap: number;
+    bankroll: number;
+    bets: number;
+    simulations: number;
+  };
+}
+
+function MonteCarloPanel({ bankroll: _bankroll }: { bankroll: number }) {
+  const [bets, setBets] = useState(1000);
+  const query = useQuery<MonteCarloResponse>({
+    queryKey: ["monte-carlo", bets],
+    queryFn: async () => {
+      const r = await fetch(`/api/monte-carlo?bets=${bets}&simulations=10000`);
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.error ?? `HTTP ${r.status}`);
+      }
+      return r.json();
+    },
+    staleTime: 5 * 60 * 1000, // 5 min — sim is expensive
+  });
+
+  const data = query.data;
+  const isLoading = query.isLoading;
+  const error = query.error as Error | null;
+  const ruinPct = data ? data.practicalRuinProbability * 100 : 0;
+  const medianDD = data ? data.medianMaxDrawdownPct * 100 : 0;
+  const ruinTone = ruinPct < 1 ? "positive" : ruinPct < 5 ? "neutral" : ruinPct < 15 ? "warning" : "negative";
+
+  return (
+    <div className="rounded-lg border bg-card p-3">
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
+          <Activity className="h-3.5 w-3.5" />
+          Monte Carlo Ruin Forecast
+        </div>
+        <div className="flex items-center gap-1.5">
+          {[500, 1000, 2500].map((n) => (
+            <button
+              key={n}
+              onClick={() => setBets(n)}
+              className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${
+                bets === n
+                  ? "bg-primary text-primary-foreground border-primary"
+                  : "text-muted-foreground hover:bg-accent"
+              }`}
+            >
+              {n} bets
+            </button>
+          ))}
+        </div>
+      </div>
+      {isLoading && (
+        <div className="text-xs text-muted-foreground py-3 flex items-center gap-2">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          Running 10,000 simulations…
+        </div>
+      )}
+      {error && !isLoading && (
+        <div className="text-xs text-amber-600 dark:text-amber-400 py-2">
+          {error.message}
+        </div>
+      )}
+      {data && !isLoading && (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-2">
+            <div>
+              <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Median Max DD</div>
+              <div className={`text-sm font-mono font-bold tabular-nums ${
+                medianDD < 15 ? "text-emerald-500" : medianDD < 25 ? "text-amber-500" : "text-rose-500"
+              }`}>
+                {medianDD.toFixed(1)}%
+              </div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase tracking-wider text-muted-foreground">P(ruin)</div>
+              <div className={`text-sm font-mono font-bold tabular-nums ${
+                ruinTone === "positive" ? "text-emerald-500" :
+                ruinTone === "neutral" ? "text-muted-foreground" :
+                ruinTone === "warning" ? "text-amber-500" : "text-rose-500"
+              }`}>
+                {ruinPct < 0.1 ? "<0.1%" : ruinPct.toFixed(1) + "%"}
+              </div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Median Final</div>
+              <div className={`text-sm font-mono font-bold tabular-nums ${
+                data.medianFinalBankroll >= data.inputs.bankroll ? "text-emerald-500" : "text-rose-500"
+              }`}>
+                €{data.medianFinalBankroll.toFixed(0)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Growth/bet</div>
+              <div className={`text-sm font-mono font-bold tabular-nums ${
+                data.expectedGrowthPerBet > 0 ? "text-emerald-500" : "text-rose-500"
+              }`}>
+                {(data.expectedGrowthPerBet * 100).toFixed(3)}%
+              </div>
+            </div>
+          </div>
+          <div className="text-[10px] text-muted-foreground">
+            Inputs: p={(data.inputs.winProbability * 100).toFixed(1)}% · odds {data.inputs.averageOdds.toFixed(2)} · ¼-Kelly × {(data.inputs.kellyFraction * 100).toFixed(0)}% · cap {(data.inputs.perBetCap * 100).toFixed(1)}%
+          </div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">
+            10–90 percentile range: {data.p10MaxDrawdownPct !== undefined ? `${(data.p10MaxDrawdownPct * 100).toFixed(1)}% – ${(data.p90MaxDrawdownPct * 100).toFixed(1)}% max DD` : ""}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -538,7 +679,7 @@ export function PaperTradingPanel() {
           </div>
         </div>
 
-        {/* ── KPI row ─────────────────────────────────────────────────── */}
+        {/* ── KPI row (operational metrics) ──────────────────────────── */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <KpiTile
             label="Today's P&L"
@@ -569,6 +710,52 @@ export function PaperTradingPanel() {
             tone={pnl.ml.avgWeightDelta > 0.001 ? "positive" : pnl.ml.avgWeightDelta < -0.001 ? "negative" : "neutral"}
           />
         </div>
+
+        {/* ── KPI row (sharp / quant-trading metrics) ───────────────── */}
+        {/* These are the metrics professional bettors judge skill by:
+            CLV (skill proxy), Profit Factor (>=1.5 good, >=2.0 strong),
+            Sharpe (>=1.0 good, >=2.0 very good), Max DD (lower is better),
+            Yield (per-bet ROI). Surfacing them makes the dashboard look
+            "sharp" — like Action Network / Unabated / Betstamp PRO. */}
+        {pnl.metrics && (
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <KpiTile
+              label="CLV"
+              value={`${pnl.metrics.avgClv >= 0 ? "+" : ""}${(pnl.metrics.avgClv * 100).toFixed(2)}%`}
+              sub="vs closing line"
+              icon={TrendingUp}
+              tone={pnl.metrics.avgClv > 0.005 ? "positive" : pnl.metrics.avgClv < -0.005 ? "negative" : "neutral"}
+            />
+            <KpiTile
+              label="Profit Factor"
+              value={pnl.metrics.profitFactor >= 99 ? "∞" : pnl.metrics.profitFactor.toFixed(2)}
+              sub={pnl.metrics.profitFactor >= 2 ? "strong" : pnl.metrics.profitFactor >= 1.5 ? "good" : "weak"}
+              icon={Target}
+              tone={pnl.metrics.profitFactor >= 1.5 ? "positive" : "negative"}
+            />
+            <KpiTile
+              label="Sharpe"
+              value={pnl.metrics.sharpe.toFixed(2)}
+              sub="annualized"
+              icon={Activity}
+              tone={pnl.metrics.sharpe >= 1 ? "positive" : "neutral"}
+            />
+            <KpiTile
+              label="Max DD"
+              value={`${(pnl.metrics.maxDrawdownPct * 100).toFixed(1)}%`}
+              sub="peak → trough"
+              icon={TrendingDown}
+              tone={pnl.metrics.maxDrawdownPct < 0.10 ? "positive" : pnl.metrics.maxDrawdownPct < 0.20 ? "neutral" : "negative"}
+            />
+            <KpiTile
+              label="Yield"
+              value={formatPct(pnl.metrics.yieldPct)}
+              sub="profit / staked"
+              icon={Target}
+              tone={pnl.metrics.yieldPct > 0 ? "positive" : "negative"}
+            />
+          </div>
+        )}
 
         {/* ── Bankroll sparkline ──────────────────────────────────────── */}
         {hasHistory && (
@@ -697,6 +884,15 @@ export function PaperTradingPanel() {
             </div>
           </div>
         )}
+
+        {/* ── Monte Carlo ruin forecast ───────────────────────────────── */}
+        {/* Runs 10k simulated bet sequences using the system's recent
+            performance to forecast the bankroll's expected drawdown
+            distribution + probability of "practical ruin" (DD > 50%).
+            This is the "see what's coming" panel — a 53%-strike sharp
+            should expect ~22% MDD over 1,000 bets; full Kelly can produce
+            35%+ drawdowns. */}
+        <MonteCarloPanel bankroll={pnl.bankrollEur} />
 
         {/* ── ML status footnote ──────────────────────────────────────── */}
         <div className="flex items-center justify-between text-[10px] text-muted-foreground pt-1 border-t">

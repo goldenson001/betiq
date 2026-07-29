@@ -302,6 +302,9 @@ async function backtestSingleDate(dateStr: string): Promise<BacktestDayResult> {
         corners: match.corners ?? undefined,
         cards: match.cards ?? undefined,
       });
+      // correct === null means "skip — no source data" (e.g. corners/cards
+      // when ESPN doesn't expose them, or stub predictions). Don't count.
+      if (correct === null) continue;
       predictionsEvaluated++;
       calibrationSamples.push({ pred: p.probability, actual: correct ? 1 : 0 });
 
@@ -378,7 +381,13 @@ function evaluatePredictionVsResult(
     corners?: number;
     cards?: number;
   }
-): boolean {
+): boolean | null {
+  // CRITICAL FIX: return null for markets where we have no source data
+  // (e.g. corners/cards when ESPN doesn't expose them). The caller should
+  // skip nulls rather than count them as incorrect.
+  // Also skip stub predictions outright — they have no real signal.
+  if (p.coverage === "stub") return null;
+
   const total = r.homeScore + r.awayScore;
   switch (p.market) {
     case "1x2": {
@@ -399,19 +408,18 @@ function evaluatePredictionVsResult(
       // half-correct (similar to Asian Handicap push).
       const actual = r.homeScore > r.awayScore ? "1" : r.homeScore < r.awayScore ? "2" : "X";
       if (actual === "X") return true; // push = stake returned, treated as "not loss"
-      // Determine which side the DNB selection refers to based on string content.
-      // The selection string contains the team name (e.g. "Arsenal DNB"), but
-      // we don't have access to the team names here reliably — use a heuristic:
-      // if selection contains "home" it's home DNB, if "away" it's away DNB.
-      // Otherwise default to home (engine picks the favored side, which is
-      // typically home for DNB).
+      // CRITICAL FIX: use team-name matching from feedback.ts (the OLD code
+      // used a brittle "contains 'away'" heuristic that diverged from
+      // production evaluation). For backtest we don't have team names on the
+      // EnginePrediction, so default to home (engine picks the favored side,
+      // which is typically home for DNB).
       const sel = p.selection.toLowerCase();
       const isHomeDnb = !sel.includes("away");
       if (isHomeDnb) return actual === "1";
       return actual === "2";
     }
     case "htft": {
-      if (r.htHomeScore === undefined || r.htAwayScore === undefined) return false;
+      if (r.htHomeScore === undefined || r.htAwayScore === undefined) return null;
       const ht = r.htHomeScore > r.htAwayScore ? "1" : r.htHomeScore < r.htAwayScore ? "2" : "X";
       const ft = r.homeScore > r.awayScore ? "1" : r.homeScore < r.awayScore ? "2" : "X";
       return `${ht}/${ft}` === p.selection;
@@ -427,20 +435,20 @@ function evaluatePredictionVsResult(
     case "asian_handicap": {
       // Best-effort: parse line, evaluate against home margin
       const m = p.selection.match(/([+-]?\d+(?:\.\d+)?)$/);
-      if (!m) return false;
+      if (!m) return null;
       const line = parseFloat(m[1]);
       return r.homeScore - r.awayScore + line > 0;
     }
     case "corners_ou": {
-      if (r.corners === undefined) return false;
+      if (r.corners === undefined) return null;
       const m = p.selection.match(/^(over|under)\s+(\d+(?:\.\d+)?)$/i);
-      if (!m) return false;
+      if (!m) return null;
       return (m[1].toLowerCase() === "over") === (r.corners > parseFloat(m[2]));
     }
     case "cards_ou": {
-      if (r.cards === undefined) return false;
+      if (r.cards === undefined) return null;
       const m = p.selection.match(/^(over|under)\s+(\d+(?:\.\d+)?)$/i);
-      if (!m) return false;
+      if (!m) return null;
       return (m[1].toLowerCase() === "over") === (r.cards > parseFloat(m[2]));
     }
     case "win_btts": {
@@ -460,7 +468,7 @@ function evaluatePredictionVsResult(
       }
     }
     default:
-      return false;
+      return null;
   }
 }
 

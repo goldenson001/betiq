@@ -172,3 +172,128 @@ export function reliabilityCurve(
   }
   return result;
 }
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Isotonic Regression (non-parametric calibration)
+// ──────────────────────────────────────────────────────────────────────────────
+// Platt scaling assumes a LOGISTIC relationship between predicted and actual
+// probabilities — i.e., a single smooth S-curve. That's a good model when the
+// miscalibration is monotonic and roughly symmetric.
+//
+// But sports models are often NON-monotonically miscalibrated: underconfident
+// at low probabilities (model says 30% but it actually wins 40% of the time)
+// and overconfident at high probabilities (model says 85% but it only wins
+// 75%). Platt scaling can only shift the whole curve, not fix this kind of
+// shape mismatch.
+//
+// Isotonic regression fits a stepwise non-decreasing function from predicted
+// to actual probabilities. It's more flexible than Platt and beats it on
+// non-monotonic miscalibration (per datafield.dev case study, scikit-learn
+// docs, arxiv 2509.23665). Cost: needs more samples to avoid overfitting.
+//
+// We use the classic Pool Adjacent Violators Algorithm (PAVA) — O(n log n)
+// after sorting, with a minimum-sample threshold to avoid degenerate fits.
+// ──────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Fitted isotonic regression — a sorted array of (input, output) breakpoints.
+ * To apply: find the two surrounding breakpoints and linearly interpolate.
+ */
+export interface IsotonicFit {
+  /** Sorted breakpoints (input ascending). */
+  points: Array<{ x: number; y: number }>;
+  /** Sample count used to fit. */
+  n: number;
+  /** Mean Brier score of the fitted map on the training samples. */
+  brier: number;
+}
+
+/**
+ * Fit an isotonic regression via the Pool Adjacent Violators Algorithm.
+ *
+ * @param samples  Array of {pred, actual} pairs (pred ∈ [0,1], actual ∈ {0,1})
+ * @param opts     Optional: minSamples (default 30), minPerBucket (default 5)
+ * @returns        Fitted IsotonicFit, or identity fit if too few samples
+ */
+export function fitIsotonic(
+  samples: Array<{ pred: number; actual: number }>,
+  opts: { minSamples?: number; minPerBucket?: number } = {}
+): IsotonicFit {
+  const { minSamples = 30, minPerBucket = 5 } = opts;
+
+  if (samples.length < minSamples) {
+    return { points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], n: samples.length, brier: 0 };
+  }
+
+  // Sort by predicted probability
+  const sorted = samples.slice().sort((a, b) => a.pred - b.pred);
+
+  // Bucket into groups of >= minPerBucket to smooth noise
+  const buckets: Array<{ x: number; y: number; n: number }> = [];
+  const bucketSize = Math.max(minPerBucket, Math.floor(sorted.length / 50));
+  for (let i = 0; i < sorted.length; i += bucketSize) {
+    const slice = sorted.slice(i, i + bucketSize);
+    const meanPred = slice.reduce((s, x) => s + x.pred, 0) / slice.length;
+    const meanActual = slice.reduce((s, x) => s + x.actual, 0) / slice.length;
+    buckets.push({ x: meanPred, y: meanActual, n: slice.length });
+  }
+
+  // PAVA — pool adjacent violators (left-to-right). When a bucket's y is less
+  // than the previous bucket's y, pool them into a weighted average and
+  // back-propagate until monotonicity is restored.
+  const pooled: Array<{ x: number; y: number; n: number }> = [];
+  for (const b of buckets) {
+    pooled.push(b);
+    while (
+      pooled.length >= 2 &&
+      pooled[pooled.length - 2].y > pooled[pooled.length - 1].y
+    ) {
+      // Violation — pool the last two
+      const b1 = pooled[pooled.length - 2];
+      const b2 = pooled[pooled.length - 1];
+      const n = b1.n + b2.n;
+      const x = (b1.x * b1.n + b2.x * b2.n) / n;
+      const y = (b1.y * b1.n + b2.y * b2.n) / n;
+      pooled.splice(pooled.length - 2, 2, { x, y, n });
+    }
+  }
+
+  // Compute Brier on training samples (using the fitted map)
+  let brier = 0;
+  for (const s of samples) {
+    const calibrated = applyIsotonic(s.pred, { points: pooled, n: samples.length, brier: 0 });
+    const d = calibrated - s.actual;
+    brier += d * d;
+  }
+  brier /= samples.length;
+
+  return {
+    points: pooled.map((p) => ({ x: p.x, y: p.y })),
+    n: samples.length,
+    brier,
+  };
+}
+
+/**
+ * Apply an isotonic regression fit to a new probability.
+ * Linearly interpolates between the two surrounding breakpoints.
+ * Extrapolates flat outside the breakpoint range.
+ */
+export function applyIsotonic(p: number, fit: IsotonicFit): number {
+  const clamped = Math.max(0.001, Math.min(0.999, p));
+  const pts = fit.points;
+  if (pts.length === 0) return clamped;
+  if (pts.length === 1) return pts[0].y;
+  // Below the first breakpoint → flat extrapolation
+  if (clamped <= pts[0].x) return pts[0].y;
+  // Above the last breakpoint → flat extrapolation
+  if (clamped >= pts[pts.length - 1].x) return pts[pts.length - 1].y;
+  // Find surrounding breakpoints
+  for (let i = 0; i < pts.length - 1; i++) {
+    if (clamped >= pts[i].x && clamped <= pts[i + 1].x) {
+      const t = (clamped - pts[i].x) / (pts[i + 1].x - pts[i].x);
+      return pts[i].y + t * (pts[i + 1].y - pts[i].y);
+    }
+  }
+  return clamped;
+}

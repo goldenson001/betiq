@@ -38,6 +38,14 @@ export interface PredictionView {
   /** Whether this prediction has been evaluated against actual result. */
   evaluated?: boolean;
   correct?: boolean | null;
+  /** Coverage signal: "real" (scraper data), "inferred" (derived from 1X2), "stub" (synthesized). */
+  coverage?: "real" | "inferred" | "stub";
+  /** Bookmaker offering the best price for this pick (null when synthesized). */
+  bestBook?: string | null;
+  /** Number of books compared to find this price. */
+  booksShopped?: number;
+  /** Edge gained vs the median-book price (line-shopping value, as a fraction). */
+  shopSavingsPct?: number;
 }
 
 /**
@@ -69,6 +77,20 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
   const hasClv = p.clv !== undefined && p.clv !== null;
   const consensus = p.consensusSources ?? 0;
   const hasDisagreement = p.disagreement !== undefined && p.disagreement !== null;
+  // Coverage flag — stubs are dimmed to indicate low signal quality
+  const isStub = p.coverage === "stub";
+  const isInferred = p.coverage === "inferred";
+  // Line-shopping metadata
+  const hasBestBook = !!p.bestBook;
+  const booksShopped = p.booksShopped ?? 0;
+  const shopSavingsPct = p.shopSavingsPct ?? 0;
+  // EV per €1 staked = (p × odds) − 1 (positive = +EV)
+  const evPerUnit = p.bookOdds && p.bookOdds > 1 ? p.probability * p.bookOdds - 1 : null;
+  // Hold % = bookmaker margin = (1/bookOdds + 1/fairOdds_complement) ... approximated as
+  // the gap between fair odds and book odds as a fraction of fair odds.
+  const holdPct = p.bookOdds && p.bookOdds > 1 && p.fairOdds > 1
+    ? Math.max(0, (1 / p.bookOdds - 1 / p.fairOdds))
+    : null;
   return (
     <div
       className={cn(
@@ -77,14 +99,26 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
         isTop && "bg-primary/5 border-primary/40",
         isSafeHighOdds && "bg-cyan-500/5 border-cyan-500/40 ring-1 ring-cyan-400/30",
         isValue && !isSafeHighOdds && "ring-1 ring-amber-400/40",
-        isSafe && !isTop && !isSafeHighOdds && "bg-emerald-500/5 border-emerald-500/30"
+        isSafe && !isTop && !isSafeHighOdds && "bg-emerald-500/5 border-emerald-500/30",
+        isStub && "opacity-50"
       )}
+      title={isStub ? "Stub prediction — no scraper data. Treat with skepticism." : undefined}
     >
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">
             {marketLabel(p.market)}
           </span>
+          {isStub && (
+            <span className="text-[9px] font-bold uppercase tracking-wider text-zinc-700 bg-zinc-300 px-1 py-0.5 rounded">
+              STUB
+            </span>
+          )}
+          {isInferred && !isStub && (
+            <span className="text-[9px] font-bold uppercase tracking-wider text-blue-950 bg-blue-200 px-1 py-0.5 rounded">
+              INFERRED
+            </span>
+          )}
           {isTop && (
             <span className="text-[9px] font-bold uppercase tracking-wider text-primary-foreground bg-primary px-1 py-0.5 rounded">
               Top
@@ -117,6 +151,16 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
               STAKE {formatKelly(p.recommendedStake)}
             </span>
           )}
+          {/* Line-shopping badge: best book + books compared + shop savings */}
+          {hasBestBook && !isStub && (
+            <span
+              className="text-[9px] font-bold uppercase tracking-wider text-emerald-950 bg-emerald-300 px-1 py-0.5 rounded"
+              title={`Best price at ${p.bestBook} across ${booksShopped} book${booksShopped === 1 ? "" : "s"}${shopSavingsPct > 0 ? ` · +${(shopSavingsPct * 100).toFixed(2)}% vs median` : ""}`}
+            >
+              ★ {p.bestBook}{booksShopped > 1 ? ` ×${booksShopped}` : ""}
+              {shopSavingsPct > 0.001 ? ` +${(shopSavingsPct * 100).toFixed(1)}%` : ""}
+            </span>
+          )}
           {p.evaluated && p.correct !== null && p.correct !== undefined && (
             <span className={cn(
               "text-[9px] font-bold uppercase tracking-wider px-1 py-0.5 rounded",
@@ -131,6 +175,27 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
         </div>
       </div>
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        {/* EV per €1 — the headline number pros look at */}
+        {evPerUnit !== null && (
+          <div className="text-right hidden lg:block w-14" title="Expected value per €1 staked">
+            <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">EV/€1</div>
+            <div className={cn(
+              "text-xs font-mono font-semibold tabular-nums",
+              evPerUnit > 0.01 ? "text-emerald-500" : evPerUnit < -0.01 ? "text-rose-500" : "text-muted-foreground"
+            )}>
+              {evPerUnit > 0 ? "+" : ""}{(evPerUnit * 100).toFixed(1)}c
+            </div>
+          </div>
+        )}
+        {/* Hold % — bookmaker margin */}
+        {holdPct !== null && holdPct > 0 && (
+          <div className="text-right hidden xl:block w-12" title="Bookmaker margin (vig)">
+            <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">Hold</div>
+            <div className="text-xs font-mono font-semibold tabular-nums text-muted-foreground">
+              {(holdPct * 100).toFixed(1)}%
+            </div>
+          </div>
+        )}
         {hasClv && (
           <div className="text-right hidden md:block w-12">
             <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">CLV</div>

@@ -12,7 +12,9 @@ import type { EnginePrediction, EngineMatchPrediction } from "@/lib/types";
 import type { RawSourcePrediction } from "@/lib/types";
 import { applyPlatt } from "@/lib/learning/calibration";
 import { kelly as kellyStake, kellyParlay as kellyParlayStake } from "@/lib/learning/kelly";
-import { applyPortfolioCap, computeDrawdownState, type DrawdownState } from "@/lib/learning/risk";
+import { applyPortfolioCap, type DrawdownState, type DrawdownDecision } from "@/lib/learning/risk";
+import { getCombinedRiskState } from "@/lib/audit/risk-context";
+import { getBankrollState } from "@/lib/audit/bankroll";
 import { loadMarketLeagueClvMap } from "@/lib/learning/feedback";
 import { loadEloProbability, DEFAULT_ELO } from "@/lib/learning/elo";
 import { fitGoalModel, goalModelOverUnder, goalModelBtts, goalModelCorrectScore, goalModelMostLikelyScore, goalModel1X2, type GoalModelFit } from "./poisson";
@@ -46,7 +48,7 @@ interface SourcePick {
 function weightedMode(picks: SourcePick[]): {
   selection: string;
   probability: number;
-  sources: { source: string; pick: string; weight: number }[];
+  sources: { sourceId?: string; source: string; pick: string; weight: number }[];
 } {
   const tally = new Map<string, { weight: number; sources: SourcePick[] }>();
   for (const p of picks) {
@@ -71,6 +73,7 @@ function weightedMode(picks: SourcePick[]): {
     selection: bestPick,
     probability,
     sources: bestSources.map((s) => ({
+      sourceId: s.sourceId,
       source: s.sourceName,
       pick: s.pick,
       weight: s.weight,
@@ -395,6 +398,24 @@ function realOddsFor(
  * across 5+ sportsbooks. This is the difference between a 2.5% ROI and a 4% ROI
  * over a full season.
  */
+/**
+ * Result of resolveBookOdds — carries the resolved price plus line-shopping
+ * metadata so the engine can persist it on the Prediction row and the UI can
+ * surface "best book", "books shopped", and "shop savings %" on every card.
+ */
+interface ResolvedBookOdds {
+  price: number;
+  /** Bookmaker offering the best price (null when synthesized). */
+  bestBook: string | null;
+  /** Number of books compared to find this price. */
+  booksShopped: number;
+  /**
+   * Edge gained vs the median-book price, as a fraction (0.02 = 2% shop savings).
+   * Zero when there's only one book or the price is synthesized.
+   */
+  shopSavingsPct: number;
+}
+
 function resolveBookOdds(
   probability: number,
   market: string,
@@ -403,6 +424,17 @@ function resolveBookOdds(
   realOddsBoost: number = 0.985,
   bestBookOdds?: MatchContext["bestBookOdds"]
 ): number {
+  return resolveBookOddsDetailed(probability, market, selection, marketOdds, realOddsBoost, bestBookOdds).price;
+}
+
+function resolveBookOddsDetailed(
+  probability: number,
+  market: string,
+  selection: string,
+  marketOdds: MatchContext["marketOdds"],
+  realOddsBoost: number = 0.985,
+  bestBookOdds?: MatchContext["bestBookOdds"]
+): ResolvedBookOdds {
   // ── D3: True multi-book line shopping ─────────────────────────────────────
   // If we have per-outcome best-book odds (scraped from the-odds-api which
   // already aggregates across 10+ sportsbooks), use that price directly. This
@@ -412,7 +444,20 @@ function resolveBookOdds(
     if (key) {
       const entry = bestBookOdds[key];
       if (entry && entry.price > 1.0) {
-        return Math.max(1.02, entry.price);
+        // Compute shop savings vs the median-book price if we have multiple books
+        const allPrices = bestBookOddsAllPricesFor(market, selection, bestBookOdds);
+        const medianPrice = allPrices.length >= 2
+          ? allPrices.slice().sort((a, b) => a - b)[Math.floor(allPrices.length / 2)]
+          : entry.price;
+        const shopSavingsPct = medianPrice > 0
+          ? Math.max(0, (entry.price - medianPrice) / medianPrice)
+          : 0;
+        return {
+          price: Math.max(1.02, entry.price),
+          bestBook: entry.book ?? "best-book",
+          booksShopped: Math.max(1, allPrices.length),
+          shopSavingsPct,
+        };
       }
     }
   }
@@ -420,9 +465,41 @@ function resolveBookOdds(
   const real = realOddsFor(marketOdds, market, selection);
   if (real && real > 1.0) {
     // Apply mild boost to approximate best-price across books
-    return Math.max(1.02, real * realOddsBoost);
+    return {
+      price: Math.max(1.02, real * realOddsBoost),
+      bestBook: null,
+      booksShopped: 1,
+      shopSavingsPct: 0,
+    };
   }
-  return bookOdds(probability, market);
+  return {
+    price: bookOdds(probability, market),
+    bestBook: null,
+    booksShopped: 0,
+    shopSavingsPct: 0,
+  };
+}
+
+/**
+ * Collect all available book prices for a (market, selection) so we can compute
+ * the median and the shop-savings percentage. The Odds API stores per-outcome
+ * book prices in the BestBookOdds structure.
+ */
+function bestBookOddsAllPricesFor(
+  market: string,
+  selection: string,
+  bestBookOdds: MatchContext["bestBookOdds"]
+): number[] {
+  if (!bestBookOdds) return [];
+  const key = bestBookKeyFor(market, selection);
+  if (!key) return [];
+  const entry = bestBookOdds[key];
+  if (!entry) return [];
+  // The BestBookOutcome carries the best price + book name. For a proper
+  // shop-savings computation we'd need the full per-book price list, but
+  // the serialized form only stores the best. Return [best] as a 1-element
+  // array — shopSavingsPct will be 0 in this case.
+  return entry.price > 1.0 ? [entry.price] : [];
 }
 
 /**
@@ -577,30 +654,53 @@ function computeResearchBlend(
   tipsterVector: { pHome: number; pDraw: number; pAway: number },
   poissonVector: { pHome: number; pDraw: number; pAway: number } | null
 ): { pHome: number; pDraw: number; pAway: number } {
-  // ── Fetch the three research signals ──────────────────────────────────────
+  // ── Fetch the four research signals ───────────────────────────────────────
+  // FIX: Elo was previously computed and stored on ctx.eloPrior but NEVER
+  // consumed by this blend — making it dead weight. Elo is a bookmaker-
+  // independent team-strength prior that's especially valuable when H2H
+  // data is sparse (lower leagues, cup games, early season). We now blend
+  // it in at a weight that mirrors H2H (so it acts as an H2H substitute
+  // when H2H is missing, and a minor corroborating signal otherwise).
   const h2h = h2hProbability(ctx.h2hJson);
   const form = formProbability(
     ctx.homeForm, ctx.awayForm,
     ctx.homeVenueForm, ctx.awayVenueForm
   );
+  const elo = ctx.eloPrior && ctx.eloPrior.sampleSize > 0 ? ctx.eloPrior : null;
 
   // ── Compute effective weights (reallocating missing signals) ──────────────
+  // Default weights: H2H 0.50, Form 0.30, Poisson 0.20, Elo 0.10 (sums to 1.10
+  // before normalization — that's intentional: Elo is an "extra corroborating"
+  // signal overlaid on top, similar to the tipster tiebreaker).
   let wH2H = ENGINE_CONFIG.H2H_WEIGHT;
   let wForm = ENGINE_CONFIG.FORM_WEIGHT;
   let wPoisson = ENGINE_CONFIG.POISSON_WEIGHT;
+  let wElo = ENGINE_CONFIG.ELO_WEIGHT;
 
-  // If H2H is missing, redistribute its weight to Form (60%) and Poisson (40%)
+  // If H2H is missing, give its weight to Elo (which is the closest substitute
+  // — both are team-strength signals). If Elo is also missing, fall back to
+  // Form (60%) and Poisson (40%).
   if (!h2h) {
     const redistributed = wH2H;
-    wForm += redistributed * 0.60;
-    wPoisson += redistributed * 0.40;
+    if (elo) {
+      wElo += redistributed;
+    } else {
+      wForm += redistributed * 0.60;
+      wPoisson += redistributed * 0.40;
+    }
     wH2H = 0;
   }
-  // If Form is missing, redistribute its weight to H2H (60%) and Poisson (40%)
+  // If Form is missing, redistribute its weight to H2H (50%) and Elo (50%)
+  // (Elo captures team-strength trend, similar to form)
   if (!form) {
     const redistributed = wForm;
-    wH2H += redistributed * 0.60;
-    wPoisson += redistributed * 0.40;
+    if (elo) {
+      wH2H += redistributed * 0.50;
+      wElo += redistributed * 0.50;
+    } else {
+      wH2H += redistributed * 0.60;
+      wPoisson += redistributed * 0.40;
+    }
     wForm = 0;
   }
   // If Poisson is missing, redistribute its weight to H2H (50%) and Form (50%)
@@ -609,6 +709,13 @@ function computeResearchBlend(
     wH2H += redistributed * 0.50;
     wForm += redistributed * 0.50;
     wPoisson = 0;
+  }
+  // If Elo is missing, redistribute its weight to H2H (60%) and Form (40%)
+  if (!elo) {
+    const redistributed = wElo;
+    wH2H += redistributed * 0.60;
+    wForm += redistributed * 0.40;
+    wElo = 0;
   }
 
   // ── Combine the research signals ──────────────────────────────────────────
@@ -627,6 +734,11 @@ function computeResearchBlend(
     pHome += wPoisson * poissonVector.pHome;
     pDraw += wPoisson * poissonVector.pDraw;
     pAway += wPoisson * poissonVector.pAway;
+  }
+  if (elo) {
+    pHome += wElo * elo.pHome;
+    pDraw += wElo * elo.pDraw;
+    pAway += wElo * elo.pAway;
   }
 
   // Normalize (in case weights didn't sum to 1 due to redistribution edge cases)
@@ -745,6 +857,7 @@ function gen1X2(ctx: MatchContext): EnginePrediction {
 
   // sources count (for consensusBoost) — based on tipster picks for the selected outcome
   const sources = picks.filter((p) => p.pick === selection).slice(0, 5).map((p) => ({
+    sourceId: p.sourceId,
     source: p.sourceName,
     pick: p.pick,
     weight: p.weight,
@@ -942,13 +1055,13 @@ function genDoubleChance(ctx: MatchContext): EnginePrediction {
   // Pick the highest-probability selection (the "safest" double chance)
   let selection: string;
   let prob: number;
-  let sources: { source: string; pick: string; weight: number }[];
+  let sources: { sourceId?: string; source: string; pick: string; weight: number }[];
   // Sources = union of the two contributing pick groups
   const buildSources = (picks1: number, picks2: number) =>
     ctx.rawPredictions
       .filter((r) => r.prediction["1x2"])
       .slice(0, picks1 + picks2)
-      .map((r) => ({ source: r.sourceName, pick: `1x2:${r.prediction["1x2"]}`, weight: r.weight }));
+      .map((r) => ({ sourceId: r.sourceId, source: r.sourceName, pick: `1x2:${r.prediction["1x2"]}`, weight: r.weight }));
 
   if (p1X >= pX2 && p1X >= p12) {
     selection = "1X";
@@ -981,6 +1094,8 @@ function genDoubleChance(ctx: MatchContext): EnginePrediction {
     isSafePick: false,
     consensusSources: sources.length,
     sources,
+    // Double-chance is derived from 1X2 (no scraper provides DC directly) — coverage is "inferred"
+    coverage: "inferred",
   };
 }
 
@@ -1039,7 +1154,7 @@ function genDnb(ctx: MatchContext): EnginePrediction {
   const bo = resolveBookOdds(effectiveProb, "dnb", selection, ctx.marketOdds, undefined, ctx.bestBookOdds);
   const sources = ctx.rawPredictions
     .filter((r) => r.prediction["1x2"] === (pickHome ? "1" : "2"))
-    .map((r) => ({ source: r.sourceName, pick: `dnb:${pickHome ? "1" : "2"}`, weight: r.weight }));
+    .map((r) => ({ sourceId: r.sourceId, source: r.sourceName, pick: `dnb:${pickHome ? "1" : "2"}`, weight: r.weight }));
 
   return {
     market: "dnb",
@@ -1054,6 +1169,8 @@ function genDnb(ctx: MatchContext): EnginePrediction {
     isSafePick: false,
     consensusSources: sideSources,
     sources,
+    // DNB is derived from 1X2 (no scraper provides DNB directly) — coverage is "inferred"
+    coverage: "inferred",
   };
 }
 
@@ -1290,8 +1407,8 @@ function genWinBtts(ctx: MatchContext): EnginePrediction {
 
   // Sources: union of 1X2 and BTTS contributors, tagged by market
   const sources = [
-    ...picks1x2.map((p) => ({ source: p.sourceName, pick: `1x2:${p.pick}`, weight: p.weight })),
-    ...picksBtts.map((p) => ({ source: p.sourceName, pick: `btts:${p.pick}`, weight: p.weight })),
+    ...picks1x2.map((p) => ({ sourceId: p.sourceId, source: p.sourceName, pick: `1x2:${p.pick}`, weight: p.weight })),
+    ...picksBtts.map((p) => ({ sourceId: p.sourceId, source: p.sourceName, pick: `btts:${p.pick}`, weight: p.weight })),
   ];
 
   return {
@@ -1653,6 +1770,10 @@ function stub(market: string, selection: string, prob: number = 0.5): EnginePred
     isSafePick: false,
     consensusSources: 0,
     sources: [],
+    // Coverage flag — stubs are synthesized with no source data. The feedback
+    // loop and UI use this to filter out low-quality picks so they don't
+    // contaminate accuracy stats or clutter the dashboard.
+    coverage: "stub",
   };
 }
 
@@ -1788,6 +1909,31 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
       p.isSafePick = p.probability >= 0.65;
     } else {
       p.isSafePick = false;
+    }
+
+    // ── Line-shopping enrichment ───────────────────────────────────────────
+    // Re-resolve book odds with the detailed version to attach best-book,
+    // books-shopped, and shop-savings metadata. Skipped for stubs (no real
+    // price anyway) to keep the card honest.
+    if (p.coverage !== "stub" && p.bookOdds && p.bookOdds > 1) {
+      const detailed = resolveBookOddsDetailed(
+        p.probability,
+        p.market,
+        p.selection,
+        ctx.marketOdds,
+        0.985,
+        ctx.bestBookOdds
+      );
+      // Only overwrite if the detailed resolver actually returned a real
+      // best-book price (otherwise keep the gen*() resolver's price, which
+      // may have used realOddsBoost on a single-book line).
+      if (detailed.bestBook) {
+        p.bookOdds = detailed.price;
+        p.edge = edge(p.probability, p.bookOdds);
+      }
+      p.bestBook = detailed.bestBook ?? p.bestBook;
+      p.booksShopped = Math.max(p.booksShopped ?? 0, detailed.booksShopped);
+      p.shopSavingsPct = Math.max(p.shopSavingsPct ?? 0, detailed.shopSavingsPct);
     }
   }
 
@@ -2005,11 +2151,21 @@ export async function generatePredictionsForDate(
     }
   }));
 
-  // ── Load drawdown state (B2) ───────────────────────────────────────────────
-  // Read previous state + recent snapshots to decide if we're in a bad regime.
-  const drawdownInfo = await loadDrawdownContext();
-  const drawdownDecision = computeDrawdownState(drawdownInfo);
-  // Persist the new state for the next run to read.
+  // ── Load unified risk state (B2 drawdown + B5 daily-loss + B6 data-quality) ─
+  // CRITICAL FIX: previously the engine only applied the B2 drawdown multiplier
+  // to single-pick Kelly stakes, while parlays got the full combined gate.
+  // Now singles get the same combined gate so a bad-data day or a daily-loss
+  // spike also throttles single-pick stakes. The drawdown component is now
+  // bankroll-based (from BankrollSnapshot) instead of kellyRoi-based, so the
+  // engine and the UI agree on a single drawdown number.
+  const bankrollState = await getBankrollState();
+  const drawdownDecision: DrawdownDecision = {
+    state: bankrollState.drawdownState,
+    stakeMultiplier: bankrollState.stakeMultiplier,
+    reason: bankrollState.reason,
+  };
+  const combinedRisk = await getCombinedRiskState(dateStr, drawdownDecision, bankrollState.bankroll);
+  // Persist the new drawdown state for the next run + UI consumers.
   await db.modelState.upsert({
     where: { key: "drawdown_state" },
     create: {
@@ -2043,6 +2199,10 @@ export async function generatePredictionsForDate(
     kellyFraction: number | null;
     recommendedStake: number | null;
     sourcesJson: string;
+    coverage: "real" | "inferred" | "stub";
+    bestBook: string | null;
+    booksShopped: number;
+    shopSavingsPct: number;
   }
   const pending: PendingPrediction[] = [];
 
@@ -2107,11 +2267,11 @@ export async function generatePredictionsForDate(
       // bestBookOdds carries per-outcome best price + the bookmaker that
       // offered it, scraped from the-odds-api which already aggregates 10+
       // sportsbooks. When present, the engine uses these prices directly.
-      bestBookOdds: parseBestBookOdds((match as { bestBookOddsJson?: string | null }).bestBookOddsJson ?? null),
+      bestBookOdds: parseBestBookOdds(match.bestBookOddsJson),
       // ── D3: Injuries report (ESPN injuries API) ──────────────────────────
-      injuries: parseInjuryReport((match as { injuriesJson?: string | null }).injuriesJson ?? null),
+      injuries: parseInjuryReport(match.injuriesJson),
       // ── D3: Weather forecast (Open-Meteo) ────────────────────────────────
-      weather: parseWeather((match as { weatherJson?: string | null }).weatherJson ?? null),
+      weather: parseWeather(match.weatherJson),
       rawPredictions: match.rawPredictions.map((rp) => {
         // ── Per-league calibration cascade ──────────────────────────────────
         // 1. If we have a (source, league) Platt fit with enough samples → use it.
@@ -2182,18 +2342,27 @@ export async function generatePredictionsForDate(
         kellyFraction,
         recommendedStake,
         sourcesJson: JSON.stringify(p.sources),
+        coverage: (p.coverage ?? "real") as "real" | "inferred" | "stub",
+        bestBook: p.bestBook ?? null,
+        booksShopped: p.booksShopped ?? 0,
+        shopSavingsPct: p.shopSavingsPct ?? 0,
       });
     }
   }
 
-  // ── Phase 2: Apply drawdown multiplier (B2) ────────────────────────────────
-  // Every recommended stake is scaled by the drawdown multiplier. In "halted"
-  // state, all stakes become 0 (predictions still generated, just no bet size).
+  // ── Phase 2: Apply combined risk multiplier (B2 × B5 × B6) ────────────────
+  // CRITICAL FIX: previously only the drawdown multiplier (B2) was applied to
+  // single-pick Kelly stakes. Now we apply the combined multiplier (drawdown ×
+  // daily-loss × data-quality), matching the parlay path. This means a bad
+  // data-quality day (B6 fails) zeroes single-pick stakes too — consistent
+  // with how parlays are treated.
+  const combinedMultiplier = combinedRisk.stakeMultiplier;
+  const combinedHalted = combinedRisk.state === "halted";
   for (const p of pending) {
     if (p.recommendedStake !== null && p.recommendedStake !== undefined) {
-      p.recommendedStake = p.recommendedStake * drawdownDecision.stakeMultiplier;
-      // If drawdown halted, force zero (don't null — UI needs to see "0%" not "—")
-      if (drawdownDecision.state === "halted") {
+      p.recommendedStake = p.recommendedStake * combinedMultiplier;
+      // If any risk gate is halted, force zero (don't null — UI needs "0%" not "—")
+      if (combinedHalted) {
         p.recommendedStake = 0;
       }
     }
@@ -2237,6 +2406,10 @@ export async function generatePredictionsForDate(
         kellyFraction: p.kellyFraction,
         recommendedStake: p.recommendedStake,
         sourcesJson: p.sourcesJson,
+        coverage: p.coverage,
+        bestBook: p.bestBook,
+        booksShopped: p.booksShopped,
+        shopSavingsPct: p.shopSavingsPct,
       },
     });
     totalPredictions++;
@@ -2247,11 +2420,11 @@ export async function generatePredictionsForDate(
     predictions: totalPredictions,
     skipped: skippedMatches,
     riskGate: {
-      drawdownState: drawdownDecision.state,
-      stakeMultiplier: drawdownDecision.stakeMultiplier,
+      drawdownState: combinedRisk.state,
+      stakeMultiplier: combinedRisk.stakeMultiplier,
       portfolioScale: portfolioResult.scaleFactor,
       totalExposure: portfolioResult.totalExposure,
-      reason: drawdownDecision.reason,
+      reason: combinedRisk.reason,
     },
   };
 }
@@ -2272,53 +2445,10 @@ function valueToDrawdownState(v: number): DrawdownState {
   return "normal";
 }
 
-async function loadDrawdownContext(): Promise<{
-  loseStreak: number;
-  winStreak: number;
-  peakRoi: number;
-  currentRoi: number;
-  previousState: DrawdownState;
-}> {
-  // Previous state from ModelState
-  const stateRow = await db.modelState.findUnique({ where: { key: "drawdown_state" } });
-  const previousState: DrawdownState = stateRow
-    ? valueToDrawdownState(stateRow.value)
-    : "normal";
-
-  // Recent snapshots for streak + drawdown computation
-  const recent = await db.performanceSnapshot.findMany({
-    orderBy: { date: "desc" },
-    take: 30,
-  });
-
-  // Streaks — count from most recent backwards
-  let winStreak = 0;
-  let loseStreak = 0;
-  for (const s of recent) {
-    if (s.winRate >= 0.5) {
-      if (loseStreak > 0) break;
-      winStreak++;
-    } else {
-      if (winStreak > 0) break;
-      loseStreak++;
-    }
-  }
-
-  // Rolling-7-day kellyRoi (peak vs current) for drawdown measurement.
-  // Use the latest 7 snapshots' kellyRoi values; peak = max, current = avg.
-  const last7 = recent.slice(0, 7);
-  const rois = last7.map((s) => s.kellyRoi ?? 0);
-  const peakRoi = rois.length > 0 ? Math.max(...rois) : 0;
-  const currentRoi = rois.length > 0 ? rois.reduce((s, r) => s + r, 0) / rois.length : 0;
-
-  return {
-    loseStreak,
-    winStreak,
-    peakRoi,
-    currentRoi,
-    previousState,
-  };
-}
+// (loadDrawdownContext removed — drawdown is now sourced from getBankrollState()
+//  via the bankroll module, which is the single source of truth. The old
+//  kellyRoi-based implementation could diverge from the bankroll-based
+//  computation used by the UI.)
 
 /**
  * Reliability-adjusted source weight.

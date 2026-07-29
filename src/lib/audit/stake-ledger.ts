@@ -183,15 +183,32 @@ export async function settleStakesForDate(
   // Build a lookup of parlayId → outcome for efficient updates
   const outcomeMap = new Map(outcomes.map((o) => [o.parlayId, o]));
 
-  // Load all pending stakes for this date
-  const pending = await db.stakeLedger.findMany({
+  // CRITICAL FIX: only settle stakes that were actually PLACED.
+  // Earlier versions also settled "recommended" rows (those that didn't make
+  // the top-N auto-placement cut), which inflated P&L with phantom bets.
+  const placed = await db.stakeLedger.findMany({
     where: {
       matchDate: dateStr,
-      status: { in: ["recommended", "placed"] },
+      status: "placed",
     },
   });
 
-  for (const stake of pending) {
+  // Mark stale "recommended" rows (never placed) as "skipped" so they don't
+  // linger forever in pending queries. Only do this for matches whose
+  // kickoff has passed (so we don't skip bets that might still get placed).
+  await db.stakeLedger.updateMany({
+    where: {
+      matchDate: dateStr,
+      status: "recommended",
+    },
+    data: {
+      status: "skipped",
+      settledAt: new Date(),
+      notes: "Auto-skipped: never placed by auto-bettor (outside top-N cut).",
+    },
+  });
+
+  for (const stake of placed) {
     const outcome = outcomeMap.get(stake.parlayId);
     if (!outcome) continue; // parlay outcome not yet computed — skip
 

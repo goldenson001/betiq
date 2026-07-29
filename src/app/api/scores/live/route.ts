@@ -233,11 +233,11 @@ export async function GET(req: NextRequest): Promise<NextResponse<ScoresLiveResp
       // (e.g. a 1X2 selection can already be known at 70' if one side is up 5-0),
       // we still treat the leg as "pending" — the official result only lands at FT.
       let decided = false;
-      let won = false;
+      let won: boolean | null = false;
       if (hasScore && (matchStatus === "finished" || matchStatus === "postponed" || matchStatus === "cancelled")) {
         decided = true;
         if (matchStatus === "finished") {
-          won = evaluatePrediction(
+          const result = evaluatePrediction(
             { market: leg.market, selection: leg.selection },
             {
               homeScore,
@@ -250,6 +250,14 @@ export async function GET(req: NextRequest): Promise<NextResponse<ScoresLiveResp
             m?.homeTeam,
             m?.awayTeam
           );
+          // null means "skip — no source data" (e.g. corners/cards when ESPN
+          // doesn't expose them). Treat as undecided so the leg stays pending.
+          if (result === null) {
+            decided = false;
+            won = false;
+          } else {
+            won = result;
+          }
         } else {
           won = false; // postponed/cancelled
         }
