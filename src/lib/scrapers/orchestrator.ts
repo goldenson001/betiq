@@ -1,27 +1,32 @@
 /**
- * Scraper orchestrator — fetches REAL fixtures from ESPN (no key needed),
- * plus attempts HTML scraping from prediction sites (predictz, windrawwin,
- * statarea) when reachable. ESPN is the source of truth for the fixture list
- * and team metadata; the prediction sites add consensus picks on top.
+ * Scraper orchestrator — fetches REAL fixtures from reliable JSON APIs only.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Three production-grade sources, all real JSON APIs (no HTML scraping):
  *
- * All matches stored have a real externalId derived from real ESPN fixtures.
+ *   1. ESPN Soccer API (site.api.espn.com) — free, no key. Source of truth
+ *      for fixtures + team metadata + H2H + form + DraftKings odds snapshot.
+ *   2. The Odds API (the-odds-api.com) — paid/free tier, needs THE_ODDS_API_KEY.
+ *      Aggregates 10+ bookmakers per match — best for line shopping & vig-free
+ *      implied probabilities. Gracefully no-ops when key is unset.
+ *   3. football-data.org — free tier, needs FOOTBALL_DATA_API_TOKEN. Covers
+ *      top-5 European leagues + UCL. Real fixtures + (paid tier) odds.
+ *      Gracefully no-ops when token is unset.
+ *
+ * The 10 legacy HTML scrapers (predictz, windrawwin, statarea, forebet,
+ * betexplorer, soccervista, adibet, vitibet, soccerstats, flashscore) were
+ * REMOVED because they all hit Cloudflare-protected sites and consistently
+ * returned 0 matches in production — they only added noise to the dashboard
+ * and wasted fetch budget. Their source files are kept in /lib/scrapers/ for
+ * reference, but they are no longer imported or executed. Their Source DB
+ * rows are auto-disabled by ensureSources() so /api/sources/status stays clean.
+ *
+ * All matches stored have a real externalId derived from real fixtures.
  * No synthetic fallback data is ever written to the database.
  */
 
 import { db } from "@/lib/db";
 import type { ScrapeResult, ScrapedMatchData, NormalizedMatch } from "@/lib/types";
 import { scrapeEspn, ESPN_LEAGUE_COUNT } from "./espn";
-import { scrapePredictz } from "./predictz";
-import { scrapeWindrawwin } from "./windrawwin";
-import { scrapeStatarea } from "./statarea";
-import { scrapeForebet } from "./forebet";
-import { scrapeBetExplorer } from "./betexplorer";
-import { scrapeSoccerVista } from "./soccervista";
-import { scrapeAdibet } from "./adibet";
-import { scrapeVitibet } from "./vitibet";
-import { scrapeSoccerstats } from "./soccerstats";
-import { scrapeFlashScore } from "./flashscore";
-// D2: Reliable API-based sources (no HTML scraping, no Cloudflare blocks)
 import { scrapeFootballData } from "./football-data";
 import { scrapeTheOddsApi } from "./the-odds-api";
 import { dedupeMatches, type DedupeResult } from "./dedupe";
@@ -35,6 +40,9 @@ interface SourceDef {
   scrape: (date?: string) => Promise<ScrapeResult>;
 }
 
+// The 3 production-grade sources. Each is a real JSON API — no HTML scraping,
+// no Cloudflare battles, no anti-bot whack-a-mole. This is the clean-source
+// policy: if a source can't be reached via a stable JSON API, it doesn't run.
 const SOURCES: SourceDef[] = [
   {
     name: "espn",
@@ -44,80 +52,12 @@ const SOURCES: SourceDef[] = [
     scrape: scrapeEspn,
   },
   {
-    name: "predictz",
-    displayName: "PredictZ",
-    url: "https://www.predictz.com",
-    providesFixtures: false,
-    scrape: scrapePredictz,
+    name: "the_odds_api",
+    displayName: "The Odds API",
+    url: "https://the-odds-api.com",
+    providesFixtures: true, // Real fixtures + multi-book odds
+    scrape: scrapeTheOddsApi,
   },
-  {
-    name: "windrawwin",
-    displayName: "WindDrawWin",
-    url: "https://www.windrawwin.com",
-    providesFixtures: false,
-    scrape: scrapeWindrawwin,
-  },
-  {
-    name: "statarea",
-    displayName: "StatArea",
-    url: "https://www.statarea.com",
-    providesFixtures: false,
-    scrape: scrapeStatarea,
-  },
-  {
-    name: "forebet",
-    displayName: "Forebet",
-    url: "https://www.forebet.com",
-    providesFixtures: false,
-    scrape: scrapeForebet,
-  },
-  {
-    name: "betexplorer",
-    displayName: "BetExplorer",
-    url: "https://www.betexplorer.com",
-    providesFixtures: false,
-    scrape: scrapeBetExplorer,
-  },
-  {
-    name: "soccerista",
-    displayName: "SoccerVista",
-    url: "https://www.soccervista.com",
-    providesFixtures: false,
-    scrape: scrapeSoccerVista,
-  },
-  {
-    name: "adibet",
-    displayName: "Adibet",
-    url: "https://www.adibet.com",
-    providesFixtures: false,
-    scrape: scrapeAdibet,
-  },
-  {
-    name: "vitibet",
-    displayName: "Vitibet",
-    url: "https://www.vitibet.com",
-    providesFixtures: false,
-    scrape: scrapeVitibet,
-  },
-  {
-    name: "soccerstats",
-    displayName: "Soccerstats",
-    url: "https://www.soccerstats.com",
-    providesFixtures: false,
-    scrape: scrapeSoccerstats,
-  },
-  {
-    name: "flashscore",
-    displayName: "FlashScore",
-    url: "https://www.flashscore.com",
-    providesFixtures: false,
-    scrape: scrapeFlashScore,
-  },
-  // ── D2: Reliable API-based sources (free tiers, real JSON APIs) ────────────
-  // These don't depend on HTML scraping, so they actually work reliably.
-  // Both require API keys (free tier available) — if the key isn't set, the
-  // scraper gracefully returns empty (no error), and the source still shows
-  // up in the dashboard with a "needs API key" status.
   {
     name: "football_data",
     displayName: "football-data.org",
@@ -125,23 +65,16 @@ const SOURCES: SourceDef[] = [
     providesFixtures: true, // Real fixtures from JSON API
     scrape: scrapeFootballData,
   },
-  {
-    name: "the_odds_api",
-    displayName: "The Odds API",
-    url: "https://the-odds-api.com",
-    providesFixtures: true, // Real fixtures + multi-book odds
-    scrape: scrapeTheOddsApi,
-  },
 ];
 
 export async function ensureSources(): Promise<void> {
+  // ── 1. Upsert active sources ───────────────────────────────────────────────
   for (const s of SOURCES) {
     const existing = await db.source.findUnique({ where: { name: s.name } });
-    // Starting weights:
+    // Starting weights (calibrated to each source's signal quality):
     //   - ESPN:              0.7 (canonical fixtures + odds + H2H + form)
-    //   - football-data.org: 0.5 (reliable API, real fixtures)
     //   - the-odds-api:      0.6 (best odds data, multi-book aggregation)
-    //   - HTML scrapers:     0.3 (best-effort, often fail)
+    //   - football-data.org: 0.5 (reliable API, real fixtures, top-5 leagues + UCL)
     const startingWeight =
       s.name === "espn" ? 0.7 :
       s.name === "the_odds_api" ? 0.6 :
@@ -154,19 +87,33 @@ export async function ensureSources(): Promise<void> {
           displayName: s.displayName,
           url: s.url,
           weight: startingWeight,
+          enabled: true,
         },
       });
     } else {
-      // Bump weights on existing installs for the reliable API-based sources
-      if (s.name === "espn" && existing.weight < 0.6) {
-        await db.source.update({ where: { id: existing.id }, data: { weight: 0.7 } });
-      }
-      if (s.name === "the_odds_api" && existing.weight < 0.5) {
-        await db.source.update({ where: { id: existing.id }, data: { weight: 0.6 } });
-      }
-      if (s.name === "football_data" && existing.weight < 0.4) {
-        await db.source.update({ where: { id: existing.id }, data: { weight: 0.5 } });
-      }
+      // Bump weights on existing installs for the reliable API-based sources,
+      // and re-enable in case it was previously disabled.
+      const updates: { weight?: number; enabled?: boolean } = { enabled: true };
+      if (s.name === "espn" && existing.weight < 0.6) updates.weight = 0.7;
+      if (s.name === "the_odds_api" && existing.weight < 0.5) updates.weight = 0.6;
+      if (s.name === "football_data" && existing.weight < 0.4) updates.weight = 0.5;
+      await db.source.update({ where: { id: existing.id }, data: updates });
+    }
+  }
+
+  // ── 2. Disable orphaned sources (legacy HTML scrapers we removed) ──────────
+  // These Source rows still exist in the DB from before the cleanup. We mark
+  // them enabled=false so /api/sources/status can filter them out and the
+  // dashboard doesn't show 10 perpetually-failing sources. We DON'T delete
+  // the rows — their RawPredictions / ScrapeLogs are audit history.
+  const allSources = await db.source.findMany({ select: { id: true, name: true, enabled: true } });
+  const activeNames = new Set(SOURCES.map((s) => s.name));
+  for (const src of allSources) {
+    if (!activeNames.has(src.name) && src.enabled) {
+      await db.source.update({
+        where: { id: src.id },
+        data: { enabled: false },
+      });
     }
   }
 }

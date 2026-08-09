@@ -23,7 +23,12 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
+    // Only return ENABLED sources. Legacy HTML scrapers that were removed from
+    // the orchestrator's SOURCES array are marked enabled=false by
+    // ensureSources() — they shouldn't clutter the dashboard with perpetual
+    // "failed" status. Their ScrapeLog history is preserved for audit.
     const sources = await db.source.findMany({
+      where: { enabled: true },
       orderBy: { name: "asc" },
       select: {
         id: true,
