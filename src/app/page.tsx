@@ -41,6 +41,7 @@ import { BankrollSimulator } from "@/components/dashboard/bankroll-simulator";
 import { PickCard } from "@/components/dashboard/pick-card";
 import { PickListSkeleton, PickTabEmpty } from "@/components/dashboard/pick-list-skeleton";
 import { WonParlaysHistory } from "@/components/dashboard/won-parlays-history";
+import { ParlayHistorySummary } from "@/components/dashboard/parlay-history-summary";
 import { BetRecords } from "@/components/dashboard/bet-records";
 import { PaperTradingPanel } from "@/components/dashboard/paper-trading-panel";
 import {
@@ -1021,6 +1022,12 @@ export default function Home() {
 
           {/* Parlays tab */}
           <TabsContent value="parlays" className="space-y-4 mt-4">
+            {/* ── Parlay Performance summary card (always visible at top) ────────
+                Shows all-time ROI per tier so the user can see the track record
+                alongside today's parlays. Addresses the user's review of past
+                ML records and the request to "adjust most especially when it
+                comes to the parlays". */}
+            <ParlayHistorySummary />
             {parlaysQuery.isLoading ? (
               <div className="grid sm:grid-cols-2 gap-4">
                 {Array.from({ length: 4 }).map((_, i) => (

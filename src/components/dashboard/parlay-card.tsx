@@ -97,6 +97,12 @@ function parseMLComponents(json: string | null | undefined): {
     calibratedProb: number | null;
     adjustedProb: number | null;
     components: Record<string, number> | null;
+    /** H2H breakdown label, e.g. "H2H 1: 65% · 8 games" — surfaced as a
+     *  visible badge per leg per user request. Available when the engine
+     *  had H2H data for this leg's match. */
+    h2hLabel?: string | null;
+    /** H2H sample size (number of historical meetings). 0 = no H2H data. */
+    h2hSampleSize?: number | null;
   }>;
 } | null {
   if (!json) return null;
@@ -107,10 +113,55 @@ function parseMLComponents(json: string | null | undefined): {
   }
 }
 
+/**
+ * Convert an H2H agreement score (0-1) into a colored badge spec for display.
+ *
+ * ≥ 0.70  → emerald "H2H ✓"  (strong endorsement — pick aligns with history)
+ * 0.55-0.70 → emerald/amber "H2H ~"  (mild endorsement)
+ * 0.45-0.55 → amber "H2H ?"  (neutral / mixed)
+ * < 0.45  → rose "H2H ✗"  (H2H actively contradicts the pick)
+ *
+ * The numeric % is always shown so the user can see the actual agreement
+ * level, not just a binary endorse/contradict.
+ */
+function h2hScoreToBadge(score: number): { label: string; color: string; symbol: string } {
+  if (score >= 0.70) return { label: "H2H ✓", color: "emerald", symbol: "✓" };
+  if (score >= 0.55) return { label: "H2H ~", color: "lime", symbol: "~" };
+  if (score >= 0.45) return { label: "H2H ?", color: "amber", symbol: "?" };
+  return { label: "H2H ✗", color: "rose", symbol: "✗" };
+}
+
 const TYPE_META: Record<
   string,
   { label: string; icon: typeof Trophy; color: string; border: string; blurb: string }
 > = {
+  // ── NEW v3 TIERS (capital-safe high-odds strategy) ─────────────────────────
+  // Replaces the old 8-tier system with 3 focused tiers built for actual
+  // winning. The old system had 8 parlays/day fighting over the same matches,
+  // forcing low-quality legs into later tiers. The new system builds at most
+  // 3 quality parlays and lets A+ matches appear in up to 2 of them.
+  safe_double: {
+    label: "Safe Double",
+    icon: Shield,
+    color: "text-emerald-500",
+    border: "border-l-emerald-500",
+    blurb: "2 legs · each ≥ 78% prob · ML ≥ 0.78 · H2H ≥ 0.60 · combined odds ≈ 2.0–2.8",
+  },
+  value_double: {
+    label: "Value Double",
+    icon: Target,
+    color: "text-cyan-500",
+    border: "border-l-cyan-500",
+    blurb: "2 legs · each ≥ 65% prob · ML ≥ 0.68 · H2H ≥ 0.50 · combined odds ≈ 2.8–4.0",
+  },
+  safe_treble: {
+    label: "Safe Treble",
+    icon: TrendingUp,
+    color: "text-blue-500",
+    border: "border-l-blue-500",
+    blurb: "3 legs · each ≥ 72% prob · ML ≥ 0.72 · H2H ≥ 0.55 · combined odds ≈ 3.5–5.5",
+  },
+  // ── LEGACY TIERS (kept for back-compat with old DB rows) ───────────────────
   safest: {
     label: "Safest Bet",
     icon: Shield,
@@ -133,43 +184,40 @@ const TYPE_META: Record<
     blurb: "4–5 legs · each leg ≥ 40% prob · higher upside, higher variance",
   },
   mega_odds: {
-    label: "Mega Odds",
+    label: "Mega Odds (retired)",
     icon: Sparkles,
     color: "text-fuchsia-500",
     border: "border-l-fuchsia-500",
-    blurb: "3–6 legs · target combined odds ≥ 20/1 · lottery-style payout · longshot-tier legs",
+    blurb: "Retired tier — lottery-style parlays had negative EV after probability overconfidence",
   },
-  // ── B6: Target-odds parlays (user-requested) ───────────────────────────────
-  // Two parlays targeting ~3/1, two targeting ~5/1. Each leg is a high-prob
-  // pick (≥70% for odds_3, ≥60% for odds_5). Leg count is whatever it takes
-  // to hit the target combined odds — could be 2 legs, could be 6.
+  // ── Legacy B6 target-odds parlays (kept for back-compat) ───────────────────
   odds_3_a: {
     label: "Target Odds 3 — Pick A",
     icon: Target,
     color: "text-cyan-500",
     border: "border-l-cyan-500",
-    blurb: "Best high-prob picks · combined odds ≈ 3.0 · each leg ≥ 70% win prob",
+    blurb: "Legacy tier · combined odds ≈ 3.0",
   },
   odds_3_b: {
     label: "Target Odds 3 — Pick B",
     icon: Target,
     color: "text-teal-500",
     border: "border-l-teal-500",
-    blurb: "Alternate combo · different matches from Pick A · combined odds ≈ 3.0",
+    blurb: "Legacy tier · combined odds ≈ 3.0",
   },
   odds_5_a: {
     label: "Target Odds 5 — Pick A",
     icon: Target,
     color: "text-indigo-500",
     border: "border-l-indigo-500",
-    blurb: "Best high-prob picks · combined odds ≈ 5.0 · each leg ≥ 60% win prob",
+    blurb: "Legacy tier · combined odds ≈ 5.0",
   },
   odds_5_b: {
     label: "Target Odds 5 — Pick B",
     icon: Target,
     color: "text-violet-500",
     border: "border-l-violet-500",
-    blurb: "Alternate combo · different matches from Pick A · combined odds ≈ 5.0",
+    blurb: "Legacy tier · combined odds ≈ 5.0",
   },
   // Legacy types (kept for back-compat with old DB rows)
   daily_best: {
@@ -196,6 +244,11 @@ const TYPE_META: Record<
 };
 
 const TYPE_ORDER = [
+  // New v3 tiers — ordered by safety (safest first)
+  "safe_double",
+  "value_double",
+  "safe_treble",
+  // Legacy tiers (for back-compat with old DB rows)
   "safest",
   "medium_risk",
   "high_risk",
@@ -345,6 +398,17 @@ export function ParlayCard({ parlay }: { parlay: ParlayView }) {
           const legReliability = legML?.reliability ?? null;
           const legGrade = legReliability !== null ? mlScoreToGrade(legReliability) : null;
 
+          // ── H2H visibility (user request): show per-leg H2H agreement as a
+          // visible colored badge, not just a tooltip. The H2H score lives in
+          // legML.components.h2h; the human-readable label (e.g. "H2H 1: 65%")
+          // lives in legML.h2hLabel (added in v3 to the mlComponentsJson shape).
+          // When h2hLabel is absent (legacy DB rows), we still show the badge
+          // using the numeric score from components.h2h.
+          const legH2HScore = legML?.components?.h2h ?? null;
+          const legH2HLabel = legML?.h2hLabel ?? null;
+          const legH2HSample = legML?.h2hSampleSize ?? 0;
+          const legH2HBadge = legH2HScore !== null ? h2hScoreToBadge(legH2HScore) : null;
+
           return (
             <div
               key={leg.predictionId}
@@ -398,6 +462,31 @@ export function ParlayCard({ parlay }: { parlay: ParlayView }) {
                     >
                       <Brain className="h-2.5 w-2.5" />
                       {legGrade.grade}
+                    </Badge>
+                  )}
+                  {/* ── H2H visibility (user request): visible per-leg H2H badge.
+                      Shows the H2H agreement score as a colored chip so the user
+                      can see at a glance whether history endorses the pick.
+                      Hidden when no H2H data exists for the leg's match. */}
+                  {legH2HBadge && legH2HScore !== null && (
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "text-[8px] h-3.5 px-1 font-bold gap-0.5",
+                        GRADE_COLOR_CLASS[legH2HBadge.color] ?? "border-muted text-muted-foreground"
+                      )}
+                      title={
+                        (legH2HLabel ?? "H2H agreement") +
+                        `\nScore: ${(legH2HScore * 100).toFixed(0)}%` +
+                        (legH2HSample > 0 ? `\nSample: ${legH2HSample} meetings` : "") +
+                        `\n\n≥ 70% = strong endorsement` +
+                        `\n55-70% = mild endorsement` +
+                        `\n45-55% = neutral / mixed` +
+                        `\n< 45% = H2H contradicts pick`
+                      }
+                    >
+                      <span className="font-bold">{legH2HBadge.label}</span>
+                      <span className="font-mono">{(legH2HScore * 100).toFixed(0)}%</span>
                     </Badge>
                   )}
                   {hasScore && (
@@ -520,7 +609,7 @@ export function ParlayCard({ parlay }: { parlay: ParlayView }) {
                 Recommended Stake
               </span>
               <span className="text-[10px] text-muted-foreground">
-                Capped at 2% bankroll
+                Capped at 2% bankroll · 1/8 Kelly (v3 capital-safe)
               </span>
             </div>
             <div className="text-sm font-mono font-bold text-blue-700 dark:text-blue-300">

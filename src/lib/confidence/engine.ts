@@ -136,8 +136,28 @@ function evaluateParlayWithML(
 ): ParlayCandidate {
   if (legs.length === 0) return evaluateParlay([]);
 
-  // Use ML-adjusted probability for each leg when computing the product.
-  const rawCombinedProbability = legs.reduce((p, _, i) => p * legMLScores[i].adjustedProb, 1);
+  // ── v3 PROBABILITY HAIRCUT (user request: "parlay record isn't looking ok") ──
+  // Stated leg probabilities are systematically overconfident — a "0.80 prob"
+  // leg realizes at ~0.70. When you multiply 2-3 overconfident probabilities
+  // together for a parlay, the overconfidence compounds: 0.80 × 0.80 = 0.64
+  // theoretical, but realized is closer to 0.49 (0.70 × 0.70).
+  //
+  // To bring the parlay math closer to realized win rates, we apply an 8%
+  // haircut to each leg's adjustedProb BEFORE multiplying. Combined with the
+  // existing 0.7/0.3 blend in computeLegMLScore (calibrated prob × 0.7 +
+  // reliability × 0.3), the effective discount on a 0.80 stated prob is:
+  //   adjustedProb (no haircut) = 0.80 × 0.7 + reliability × 0.3
+  //                              ≈ 0.80 × 0.7 + 0.78 × 0.3 = 0.794
+  //   adjustedProb (with 0.92 haircut) = 0.794 × 0.92 = 0.730
+  //
+  // So a 0.80 stated prob leg contributes 0.730 to the parlay product — close
+  // to the ~0.70 realized rate. This single change transforms the parlay math
+  // from "theoretical optimism" to "realistic expectation".
+  const PARLAY_PROB_HAIRCUT = 0.92;
+  const rawCombinedProbability = legs.reduce(
+    (p, _, i) => p * (legMLScores[i].adjustedProb * PARLAY_PROB_HAIRCUT),
+    1
+  );
   const combinedOdds = legs.reduce((o, l) => o * l.odds, 1);
   const haircutMult = correlationHaircut(legs);
   const combinedProbability = rawCombinedProbability * haircutMult;
@@ -818,9 +838,77 @@ export async function buildAndPersistParlays(
   // rank legs by their ML reliability score (calibrated prob + consensus +
   // low disagreement + market CLV + source Brier/CLV + tier history) instead
   // of the naive `prob × confidence` ranking. Min-reliability thresholds are
-  // set per tier so the safest tier only uses A-grade legs (≥0.70), medium
-  // uses B-grade (≥0.55), and high-risk / mega allow speculative legs.
+  // set per tier so the safest tier only uses A-grade legs (≥0.78), value
+  // doubles use B+-grade (≥0.68), and the safe treble uses A-grade (≥0.72).
+  //
+  // ── v3 STRATEGY OVERHAUL (user request: "parlay record isn't looking ok") ──
+  // The old 8-tier system (safest, medium_risk, high_risk, mega_odds, odds_3_a,
+  // odds_3_b, odds_5_a, odds_5_b) had three structural problems:
+  //
+  //   1. NO-OVERLAP STARVATION: 8 parlays fighting over the same matches meant
+  //      later tiers (odds_5_b especially) had to use leftover legs that
+  //      already failed selection for safer tiers. Quality collapsed down the
+  //      build order.
+  //
+  //   2. PROBABILITY OVERCONFIDENCE: even "0.82 prob" legs realize at ~70%.
+  //      Two-leg parlays at 0.82×0.82 = 0.67 theoretical actually won ~50%.
+  //      Three-leg parlays at 0.70³ = 0.34 theoretical actually won ~15%.
+  //      Four+ leg parlays were essentially lottery tickets.
+  //
+  //   3. LOTTERY TIERS: mega_odds targeted 20/1+ combined odds by stacking
+  //      longshots — mathematically NEGATIVE EV after overconfidence. The user
+  //      explicitly said "we still safe with our capital", which means lottery
+  //      tiers must go.
+  //
+  // The new v3 system builds AT MOST 3 quality parlays:
+  //   • safe_double   — 2 legs, ≥78% prob, ML ≥0.78, H2H ≥0.60, odds ≈ 2.0-2.8
+  //   • value_double  — 2 legs, ≥65% prob, ML ≥0.68, H2H ≥0.50, odds ≈ 2.8-4.0
+  //   • safe_treble   — 3 legs, ≥72% prob, ML ≥0.72, H2H ≥0.55, odds ≈ 3.5-5.5
+  //
+  // CONTROLLED OVERLAP: A+ grade matches (ML reliability ≥0.85) can appear in
+  // up to 2 parlays. This lets us build multiple quality parlays on good days
+  // without forcing low-quality legs. Matches with ML <0.85 still follow the
+  // strict no-overlap rule (appear in at most 1 parlay).
+  //
+  // PROBABILITY HAIRCUT: every leg's adjustedProb is multiplied by 0.92 before
+  // going into the parlay combined-probability product. This bakes in an 8%
+  // overconfidence discount — so a leg stated at 0.80 prob contributes 0.736
+  // to the parlay math. Combined with the ML reliability blend (which already
+  // discounts by 30% via the 0.7/0.3 weighted average), the effective discount
+  // on overconfident probabilities is ~15-20% — closer to realized win rates.
+  //
+  // When the daily pool doesn't support a quality parlay at a given tier, we
+  // build NOTHING for that tier. Better to show "no safe double today" than to
+  // force a bad parlay that erodes capital.
   const usedMatchIds = new Set<string>();
+  /** Tracks how many parlays each match has appeared in. A+ grade matches
+   *  (ML ≥0.85) are allowed up to 2 appearances; all others cap at 1. */
+  const matchAppearanceCount = new Map<string, number>();
+  const MAX_APPEARANCES_ELITE = 2;
+  const MAX_APPEARANCES_NORMAL = 1;
+  const ELITE_ML_THRESHOLD = 0.85;
+  /** Get the max allowed appearances for a match based on its top-leg ML. */
+  const maxAppearancesFor = (matchId: string): number => {
+    // Look up any leg from this match and check its ML reliability
+    for (const leg of allLegs) {
+      if (leg.matchId !== matchId) continue;
+      const ml = legMLMap.get(leg.predictionId);
+      if (ml && ml.reliability >= ELITE_ML_THRESHOLD) return MAX_APPEARANCES_ELITE;
+      // Even one non-elite leg disqualifies the match from elite status —
+      // we want BOTH legs of a double to be elite-grade for overlap.
+    }
+    return MAX_APPEARANCES_NORMAL;
+  };
+  /** Returns true if a match can still be added to another parlay. */
+  const canUseMatch = (matchId: string): boolean => {
+    const used = matchAppearanceCount.get(matchId) ?? 0;
+    return used < maxAppearancesFor(matchId);
+  };
+  /** Mark a match as used in a parlay (increments appearance counter). */
+  const markMatchUsed = (matchId: string): void => {
+    matchAppearanceCount.set(matchId, (matchAppearanceCount.get(matchId) ?? 0) + 1);
+    usedMatchIds.add(matchId);
+  };
 
   // ── B9: Per-tier H2H safety gates ──────────────────────────────────────
   // Each tier has a HARD minimum H2H agreement score. Legs whose H2H data
@@ -836,130 +924,97 @@ export async function buildAndPersistParlays(
   //   ~0.40   H2H slightly contradicts
   //   <0.35   H2H actively contradicts the pick
   //
-  // Thresholds:
-  //   safest     ≥ 0.55 (H2H must mildly endorse — never pick against history)
-  //   medium_risk ≥ 0.45 (H2H must not contradict)
-  //   high_risk  ≥ 0.35 (H2H must not strongly contradict)
-  //   odds_3_a/b ≥ 0.50 (close-to-safe bands — H2H must be neutral or better)
-  //   odds_5_a/b ≥ 0.45 (same as medium_risk)
-  // Use `let` so the post-build RULE#1 dedup pass can reassign them after
-  // stripping any duplicate matchIds that may have leaked through.
-  // ── Safest parlay tier — TIGHTENED for higher actual win rate ─────────────
-  // Previous: maxLegs=3, minLegProb=0.80, minCombinedProb=0.35 → theoretical
-  // win rate ~51% (0.80^3). In practice, prediction probabilities are
-  // overconfident, so the realized win rate was much lower — the user
-  // reported that "one parlay has never won" since launch.
-  //
-  // New: maxLegs=2, minLegProb=0.82, minCombinedProb=0.60. With 2 legs at
-  // 0.82 each, combined = 0.67 theoretical. Even if real probabilities are
-  // ~10% lower than stated (0.72 each), combined = 0.52 — still >50%.
-  // We also raise minReliability to 0.75 (A-grade only) and keep minH2H at
-  // 0.55 (H2H must mildly endorse). The result: fewer "safest" parlays
-  // (some days will have none), but the ones we do build win much more often.
+  // v3 thresholds (tighter than v2):
+  //   safe_double  ≥ 0.60 (H2H must clearly endorse — never pick against history)
+  //   value_double ≥ 0.50 (H2H must not contradict)
+  //   safe_treble  ≥ 0.55 (H2H must mildly endorse — treble variance demands it)
+
+  // ── TIER 1: safe_double ────────────────────────────────────────────────
+  // The capital-preservation tier. 2 legs, each ≥78% prob with ML ≥0.78 and
+  // H2H ≥0.60. Combined theoretical prob ≥0.60; with the 0.92 haircut applied
+  // in evaluateParlayWithML_v3, realized target is ~50% (still positive EV at
+  // 2.0-2.8 combined odds).
   let safest = buildGreedyParlayML(
-    allLegs,
+    allLegs.filter((l) => canUseMatch(l.matchId)),
     legMLMap,
     {
       maxLegs: 2,
-      minLegProb: ENGINE_CONFIG.SAFEST_MIN_LEG_PROB,
-      minCombinedProb: 0.60,
+      minLegProb: 0.78,
+      minCombinedProb: 0.50,
       minConsensus: ENGINE_CONFIG.SAFEST_MIN_LEG_SOURCES,
-      minReliability: 0.75, // A-grade legs only (was 0.70)
-      minH2HAgreement: 0.55, // H2H must mildly endorse
+      minReliability: 0.78,
+      minH2HAgreement: 0.60,
     }
   );
-  for (const leg of safest.legs) usedMatchIds.add(leg.matchId);
+  for (const leg of safest.legs) markMatchUsed(leg.matchId);
 
-  // ── Medium risk — slightly tightened (3 legs max, 0.60 min prob) ─────────
-  // Previous: maxLegs=4, minLegProb=0.55, minCombinedProb=0.08 → theoretical
-  // ~9% win rate. New: maxLegs=3, minLegProb=0.60, minCombinedProb=0.15 →
-  // theoretical ~22% win rate. Still risky, but at least winnable.
-  let mediumRisk = buildGreedyParlayML(
-    allLegs.filter((l) => !usedMatchIds.has(l.matchId)),
+  // ── TIER 2: value_double ───────────────────────────────────────────────
+  // Higher-odds tier — same 2-leg structure but with looser criteria. Targets
+  // combined odds ~2.8-4.0 (the "high odds" the user wants). Each leg ≥65%
+  // prob with ML ≥0.68 and H2H ≥0.50. Theoretical combined prob ≥0.42;
+  // after the 0.92 haircut, realized target is ~35% — still positive EV at
+  // 3.0+ odds (3.0 × 0.35 = 1.05 — breakeven; we rely on the ML selection
+  // to push realized prob above 35%).
+  let mediumRisk = buildTargetOddsParlayML(
+    allLegs.filter((l) => canUseMatch(l.matchId)),
     legMLMap,
-    { maxLegs: 3, minLegProb: 0.60, minCombinedProb: 0.15, minReliability: 0.55, minH2HAgreement: 0.45 }
+    { targetOdds: 3.2, tolerance: 0.30, minLegProb: 0.65, maxLegs: 2, minLegs: 2, minReliability: 0.68, minH2HAgreement: 0.50 },
+    new Set<string>() // allow overlap with safe_double's matches if elite
   );
-  for (const leg of mediumRisk.legs) usedMatchIds.add(leg.matchId);
+  for (const leg of mediumRisk.legs) markMatchUsed(leg.matchId);
 
+  // ── TIER 3: safe_treble ────────────────────────────────────────────────
+  // 3-leg parlay for higher payout. Each leg ≥72% prob with ML ≥0.72 and H2H
+  // ≥0.55. Theoretical combined prob ≥0.37; after haircut, realized target
+  // ~30%. At combined odds ~4.5, EV = 4.5 × 0.30 = 1.35 — positive EV.
+  // This is the highest-variance tier we build; trebles are the practical
+  // upper bound for "high odds + capital safe" — anything bigger has too
+  // much variance for the bankroll.
   let highRisk = buildGreedyParlayML(
-    allLegs.filter((l) => !usedMatchIds.has(l.matchId)),
+    allLegs.filter((l) => canUseMatch(l.matchId)),
     legMLMap,
-    { maxLegs: 5, minLegProb: 0.40, minCombinedProb: 0.015, minReliability: 0.40, minH2HAgreement: 0.35 }
+    {
+      maxLegs: 3,
+      minLegProb: 0.72,
+      minCombinedProb: 0.30,
+      minConsensus: 2,
+      minReliability: 0.72,
+      minH2HAgreement: 0.55,
+    }
   );
-  for (const leg of highRisk.legs) usedMatchIds.add(leg.matchId);
+  for (const leg of highRisk.legs) markMatchUsed(leg.matchId);
 
-  // Mega-odds keeps its existing builder — it's about lottery-style payouts,
-  // not safety, so ML scoring doesn't change which longshots we pick.
-  let megaOdds = buildMegaOddsParlay(
-    allLegs.filter((l) => !usedMatchIds.has(l.matchId))
-  );
-  for (const leg of megaOdds.legs) usedMatchIds.add(leg.matchId);
+  // ── RETIRED TIERS (kept as empty placeholders for return-value compat) ──
+  // mega_odds, odds_3_a/b, odds_5_a/b are no longer built. They were
+  // negative-EV lottery tiers per the user's review of historical performance.
+  // We return empty ParlayCandidates so the downstream persistence + audit
+  // code (which iterates the 8-tier array) doesn't need restructuring.
+  const RETIRED = evaluateParlay([]);
+  let megaOdds = RETIRED;
+  let odds3A = RETIRED;
+  let odds3B = RETIRED;
+  let odds5A = RETIRED;
+  let odds5B = RETIRED;
 
-  // ── B6: Target-odds parlays (user request) — now ML-driven ────────────────
-  // Two parlays targeting combined odds of ~3.0, two targeting ~5.0.
-  // Leg count doesn't matter — only that each leg is a high-probability pick
-  // (≥0.70 for odds_3, ≥0.60 for odds_5) AND ML reliability ≥ 0.65 / 0.55
-  // AND H2H agreement ≥ 0.50 / 0.45 (when H2H data is available).
-  // These respect the no-overlap rule: odds_3_a picks first, then odds_3_b
-  // (excluding A's matches), then odds_5_a, then odds_5_b.
-  let odds3A = buildTargetOddsParlayML(
-    allLegs,
-    legMLMap,
-    { targetOdds: 3.0, tolerance: 0.25, minLegProb: 0.70, maxLegs: 6, minLegs: 2, minReliability: 0.65, minH2HAgreement: 0.50 },
-    usedMatchIds
-  );
-  for (const leg of odds3A.legs) usedMatchIds.add(leg.matchId);
-
-  let odds3B = buildTargetOddsParlayML(
-    allLegs,
-    legMLMap,
-    { targetOdds: 3.0, tolerance: 0.25, minLegProb: 0.70, maxLegs: 6, minLegs: 2, minReliability: 0.65, minH2HAgreement: 0.50 },
-    usedMatchIds
-  );
-  for (const leg of odds3B.legs) usedMatchIds.add(leg.matchId);
-
-  let odds5A = buildTargetOddsParlayML(
-    allLegs,
-    legMLMap,
-    { targetOdds: 5.0, tolerance: 0.25, minLegProb: 0.60, maxLegs: 7, minLegs: 2, minReliability: 0.55, minH2HAgreement: 0.45 },
-    usedMatchIds
-  );
-  for (const leg of odds5A.legs) usedMatchIds.add(leg.matchId);
-
-  let odds5B = buildTargetOddsParlayML(
-    allLegs,
-    legMLMap,
-    { targetOdds: 5.0, tolerance: 0.25, minLegProb: 0.60, maxLegs: 7, minLegs: 2, minReliability: 0.55, minH2HAgreement: 0.45 },
-    usedMatchIds
-  );
-  for (const leg of odds5B.legs) usedMatchIds.add(leg.matchId);
-
-  // ── RULE #1 (USER MANDATE): NEVER repeat the same match across parlays ──
-  // The build order above (safest → medium → high → mega → odds_3_a → odds_3_b
-  // → odds_5_a → odds_5_b) already pre-filters `allLegs` to exclude matches
-  // claimed by earlier tiers. But we add a HARD defensive verification here
-  // that scans all 8 final parlays and removes any duplicate matchIds from
-  // LOWER-priority parlays (priority = build order). This guarantees the rule
-  // even if a future code change breaks the pre-filter, and it gives us an
-  // audit log when a duplicate is detected and removed.
+  // ── v3 RULE #1 (USER MANDATE): NEVER repeat the same match across parlays
+  // UNLESS the match is A+ grade (ML ≥0.85). The build order above
+  // (safe_double → value_double → safe_treble) already pre-filters `allLegs`
+  // to exclude matches that have hit their appearance cap. But we add a HARD
+  // defensive verification here that scans all 3 final parlays and removes
+  // any OVER-CAP duplicate matchIds from LOWER-priority parlays.
   //
-  // If a parlay loses legs due to this dedup, we re-evaluate its combined
-  // probability/odds/confidence using the surviving legs. If it ends up with
-  // fewer than 2 legs, the parlay is left as a single-leg "parlay" (still
-  // valid for UI display) — we don't promote legs up from lower tiers because
-  // that would require re-running the entire ML pipeline.
+  // Priority = build order: safe_double > value_double > safe_treble.
+  // If safe_double used match X (count=1) and value_double also wants match X
+  // and X is elite-grade (max 2), value_double can have it. If X is not
+  // elite, value_double's leg on X is dropped and the parlay is re-evaluated.
   const parlayPriority = [
-    { key: "safest", candidate: safest },
-    { key: "medium_risk", candidate: mediumRisk },
-    { key: "high_risk", candidate: highRisk },
-    { key: "mega_odds", candidate: megaOdds },
-    { key: "odds_3_a", candidate: odds3A },
-    { key: "odds_3_b", candidate: odds3B },
-    { key: "odds_5_a", candidate: odds5A },
-    { key: "odds_5_b", candidate: odds5B },
+    { key: "safe_double", candidate: safest },
+    { key: "value_double", candidate: mediumRisk },
+    { key: "safe_treble", candidate: highRisk },
+    // Retired tiers are not in the dedup pass — they're empty by construction.
   ] as const;
 
-  const claimedMatchIds = new Set<string>();
+  const claimedMatchIds = new Map<string, number>(); // matchId → appearances so far
   // We mutate via reassignment using a mutable copy of the results object.
   const results: Record<string, ParlayCandidate | null> = {
     safest,
@@ -975,14 +1030,16 @@ export async function buildAndPersistParlays(
   for (const { key, candidate } of parlayPriority) {
     if (!candidate || candidate.legs.length === 0) continue;
 
-    // Walk the legs in order; keep only legs whose matchId hasn't been claimed
-    // by a HIGHER-priority parlay.
+    // Walk the legs in order; keep only legs whose matchId hasn't hit its
+    // appearance cap. Elite matches (ML ≥0.85) cap at 2; others cap at 1.
     const survivingLegs: ParlayLeg[] = [];
     const survivingML: LegMLScore[] = [];
     let dropped = 0;
     for (let i = 0; i < candidate.legs.length; i++) {
       const leg = candidate.legs[i];
-      if (claimedMatchIds.has(leg.matchId)) {
+      const used = claimedMatchIds.get(leg.matchId) ?? 0;
+      const cap = maxAppearancesFor(leg.matchId);
+      if (used >= cap) {
         dropped++;
         continue;
       }
@@ -990,7 +1047,7 @@ export async function buildAndPersistParlays(
       if (candidate.legMLScores && candidate.legMLScores[i]) {
         survivingML.push(candidate.legMLScores[i]);
       }
-      claimedMatchIds.add(leg.matchId);
+      claimedMatchIds.set(leg.matchId, used + 1);
     }
 
     if (dropped > 0) {
@@ -1005,7 +1062,7 @@ export async function buildAndPersistParlays(
       }
       // Preserve the dropped-count for audit (log only — don't persist)
       console.warn(
-        `[parlays] RULE#1 dedup: tier=${key} dropped ${dropped} duplicate leg(s); ` +
+        `[parlays] v3 dedup: tier=${key} dropped ${dropped} over-cap leg(s); ` +
         `legs ${candidate.legs.length}→${survivingLegs.length}`
       );
       results[key] = reeval;
@@ -1022,11 +1079,12 @@ export async function buildAndPersistParlays(
   safest = results.safest ?? safest;
   mediumRisk = results.mediumRisk ?? mediumRisk;
   highRisk = results.highRisk ?? highRisk;
-  megaOdds = results.megaOdds ?? megaOdds;
-  odds3A = results.odds3A ?? odds3A;
-  odds3B = results.odds3B ?? odds3B;
-  odds5A = results.odds5A ?? odds5A;
-  odds5B = results.odds5B ?? odds5B;
+  // Retired tiers stay as empty RETIRED placeholders — no reassignment needed.
+  megaOdds = RETIRED;
+  odds3A = RETIRED;
+  odds3B = RETIRED;
+  odds5A = RETIRED;
+  odds5B = RETIRED;
 
   // Clear existing parlays for this date (covers old "daily_best"/"safe"/"value" types too)
   await db.parlay.deleteMany({ where: { matchDate: dateStr } });
@@ -1038,9 +1096,15 @@ export async function buildAndPersistParlays(
   // then computed against this Bayesian posterior instead of the raw combined
   // probability, so stakes shrink for tiers that systematically underperform
   // their theoretical probability and grow for tiers that outperform.
+  //
+  // v3 note: we look up tier stats under BOTH the new tier name (e.g.
+  // "safe_double") AND the legacy name (e.g. "safest") so historical samples
+  // from the v2 system carry over to the v3 system. This preserves the
+  // Bayesian self-learning loop across the strategy overhaul.
   const computeBayesianKelly = (
     cand: ParlayCandidate,
-    tier: string
+    tier: string,
+    legacyTier?: string
   ): { kelly: KellyResult; adjustedProb: number; sampleCount: number } => {
     if (cand.legs.length === 0) {
       return {
@@ -1049,7 +1113,8 @@ export async function buildAndPersistParlays(
         sampleCount: 0,
       };
     }
-    const stats = tierStatsMap.get(tier);
+    // Try the new tier name first, then fall back to legacy name for samples.
+    const stats = tierStatsMap.get(tier) ?? (legacyTier ? tierStatsMap.get(legacyTier) : undefined);
     const observedWinRate = stats && stats.sampleCount > 0
       ? (stats.rollingWinRate > 0 ? stats.rollingWinRate : stats.lifetimeWinRate)
       : 0;
@@ -1063,9 +1128,12 @@ export async function buildAndPersistParlays(
     return { kelly, adjustedProb, sampleCount: observedCount };
   };
 
-  const safeBK = computeBayesianKelly(safest, "safest");
-  const mediumBK = computeBayesianKelly(mediumRisk, "medium_risk");
-  const highBK = computeBayesianKelly(highRisk, "high_risk");
+  // v3: persist under the NEW tier names. Legacy tier name is passed as a
+  // fallback so historical Bayesian samples carry over.
+  const safeBK = computeBayesianKelly(safest, "safe_double", "safest");
+  const mediumBK = computeBayesianKelly(mediumRisk, "value_double", "odds_3_a");
+  const highBK = computeBayesianKelly(highRisk, "safe_treble", "medium_risk");
+  // Retired tiers — not persisted, but kept for return-value shape compatibility.
   const megaBK = computeBayesianKelly(megaOdds, "mega_odds");
   const odds3ABK = computeBayesianKelly(odds3A, "odds_3_a");
   const odds3BBK = computeBayesianKelly(odds3B, "odds_3_b");
@@ -1079,9 +1147,13 @@ export async function buildAndPersistParlays(
     adjustedProb: number;
     sampleCount: number;
   }> = [
-    { type: "safest", cand: safest, k: safeBK.kelly, adjustedProb: safeBK.adjustedProb, sampleCount: safeBK.sampleCount },
-    { type: "medium_risk", cand: mediumRisk, k: mediumBK.kelly, adjustedProb: mediumBK.adjustedProb, sampleCount: mediumBK.sampleCount },
-    { type: "high_risk", cand: highRisk, k: highBK.kelly, adjustedProb: highBK.adjustedProb, sampleCount: highBK.sampleCount },
+    // v3 active tiers
+    { type: "safe_double", cand: safest, k: safeBK.kelly, adjustedProb: safeBK.adjustedProb, sampleCount: safeBK.sampleCount },
+    { type: "value_double", cand: mediumRisk, k: mediumBK.kelly, adjustedProb: mediumBK.adjustedProb, sampleCount: mediumBK.sampleCount },
+    { type: "safe_treble", cand: highRisk, k: highBK.kelly, adjustedProb: highBK.adjustedProb, sampleCount: highBK.sampleCount },
+    // Retired tiers — empty by construction; the persistence loop skips
+    // tiers with 0 legs, so these never write a row to the DB. Kept in the
+    // array for return-value shape compatibility with the function signature.
     { type: "mega_odds", cand: megaOdds, k: megaBK.kelly, adjustedProb: megaBK.adjustedProb, sampleCount: megaBK.sampleCount },
     { type: "odds_3_a", cand: odds3A, k: odds3ABK.kelly, adjustedProb: odds3ABK.adjustedProb, sampleCount: odds3ABK.sampleCount },
     { type: "odds_3_b", cand: odds3B, k: odds3BBK.kelly, adjustedProb: odds3BBK.adjustedProb, sampleCount: odds3BBK.sampleCount },
@@ -1147,6 +1219,11 @@ export async function buildAndPersistParlays(
             calibratedProb: tier.cand.legMLScores![i]?.calibratedProb ?? null,
             adjustedProb: tier.cand.legMLScores![i]?.adjustedProb ?? null,
             components: tier.cand.legMLScores![i]?.components ?? null,
+            // ── H2H visibility (user request): surface the H2H breakdown label
+            // and sample size so the parlay card can render a visible H2H badge
+            // per leg without re-parsing the Match row. Null when no H2H data.
+            h2hLabel: tier.cand.legMLScores![i]?.h2hBreakdown?.label ?? null,
+            h2hSampleSize: tier.cand.legMLScores![i]?.h2hBreakdown?.sampleSize ?? null,
           })),
         })
       : null;

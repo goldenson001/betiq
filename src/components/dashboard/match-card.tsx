@@ -209,19 +209,33 @@ export function MatchCard({ match, onOpen }: MatchCardProps) {
           </div>
         </div>
 
-        {/* H2H summary mini-row */}
+        {/* H2H summary mini-row — made more prominent per user request
+            ("clients prefer to have the h2h visible there"). The row now shows
+            the win-distribution + total games AND a small visual endorsement
+            chip so the user can see at a glance whether history favors the
+            home team, the away team, or is balanced. */}
         {match.h2hJson && (() => {
           try {
             const h2h = JSON.parse(match.h2hJson);
             if (!h2h || !h2h.totalGames) return null;
+            // Determine which side H2H favors (for the mini-chip)
+            const max = Math.max(h2h.homeWins, h2h.awayWins, h2h.draws);
+            const endorsement =
+              max === h2h.homeWins
+                ? { label: "H2H → Home", color: "text-emerald-600 dark:text-emerald-400" }
+                : max === h2h.awayWins
+                  ? { label: "H2H → Away", color: "text-blue-600 dark:text-blue-400" }
+                  : { label: "H2H → Draws", color: "text-amber-600 dark:text-amber-400" };
             return (
-              <div className="flex items-center justify-center gap-2 text-[10px] text-muted-foreground mb-2">
-                <span className="uppercase tracking-wider">H2H:</span>
+              <div className="flex items-center justify-center gap-2 text-[10px] mb-2 px-2 py-1 rounded bg-muted/40">
+                <span className="uppercase tracking-wider font-semibold text-muted-foreground">H2H</span>
                 <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{h2h.homeWins}H</span>
                 <span className="text-amber-600 dark:text-amber-400 font-semibold">{h2h.draws}D</span>
                 <span className="text-blue-600 dark:text-blue-400 font-semibold">{h2h.awayWins}A</span>
                 <span className="text-muted-foreground">·</span>
-                <span>{h2h.totalGames} games</span>
+                <span className="text-muted-foreground">{h2h.totalGames} games</span>
+                <span className="text-muted-foreground">·</span>
+                <span className={"font-semibold " + endorsement.color}>{endorsement.label}</span>
               </div>
             );
           } catch { return null; }
