@@ -200,6 +200,10 @@ export const EspnSummarySchema = z.object({
   hasOdds: z.boolean().optional(),
   lastFiveGames: z.any().optional(),
   headToHeadGames: z.array(espnH2HGameSchema).optional(),
+  // New (2024+) H2H source — ESPN moved H2H out of headToHeadGames (which is
+  // now empty) into seasonseries[] entries with type="head-to-head".
+  // Use .passthrough() so unknown entry shapes don't break parsing.
+  seasonseries: z.array(z.any()).optional(),
 }).passthrough();
 
 // ──────────────────────────────────────────────────────────────────────────────
