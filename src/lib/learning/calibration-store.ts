@@ -339,3 +339,172 @@ export async function loadRecentRoi(days: number = 7): Promise<{
     return { avgRoi: 0, avgKellyRoi: 0, avgBrier: 0, samples: 0 };
   }
 }
+
+// ──────────────────────────────────────────────────────────────────────────────
+// A6: Per-(source, market) Platt calibration params
+// ──────────────────────────────────────────────────────────────────────────────
+// Stored in the dedicated `SourceMarketCalibration` table (one row per
+// (sourceId, market) pair). When sampleCount < MIN_MARKET_SAMPLES, the engine
+// falls back to the source's 1X2-trained Platt params (Source.calibrationA/B)
+// — this prevents regressing to identity (a=1, b=0) on markets with sparse
+// data, which would be WORSE than the wrong-but-trained 1X2 curve.
+//
+// Per-(source, market) isotonic fits are persisted via ModelState as a JSON
+// blob keyed `${sourceId}|${market}` (mirrors the per-source isotonic pattern).
+
+export interface SourceMarketCalibrationRow {
+  sourceId: string;
+  market: string;
+  calibrationA: number;
+  calibrationB: number;
+  sampleCount: number;
+}
+
+export const MIN_MARKET_SAMPLES_FOR_PLATT = 10;
+
+let marketCalibrationCache: Map<string, SourceMarketCalibrationRow> | null = null;
+let marketCalibrationCacheTime = 0;
+const MARKET_CALIBRATION_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min
+
+/** Cache key for the per-(source, market) map: `${sourceId}|${market}`. */
+export function marketCalibrationKey(sourceId: string, market: string): string {
+  return `${sourceId}|${market}`;
+}
+
+/**
+ * Load all per-(source, market) Platt calibration rows in one query.
+ * Returns a Map keyed by `${sourceId}|${market}` for O(1) lookup at scoring
+ * time. Empty map on cold start.
+ *
+ * Cached for 5 min — same TTL as the per-source isotonic fits. The feedback
+ * loop invalidates the cache after persisting new fits.
+ */
+export async function loadSourceMarketCalibrations(): Promise<Map<string, SourceMarketCalibrationRow>> {
+  if (marketCalibrationCache && Date.now() - marketCalibrationCacheTime < MARKET_CALIBRATION_CACHE_TTL_MS) {
+    return marketCalibrationCache;
+  }
+  try {
+    const rows = await db.sourceMarketCalibration.findMany();
+    const map = new Map<string, SourceMarketCalibrationRow>();
+    for (const row of rows) {
+      map.set(marketCalibrationKey(row.sourceId, row.market), {
+        sourceId: row.sourceId,
+        market: row.market,
+        calibrationA: row.calibrationA,
+        calibrationB: row.calibrationB,
+        sampleCount: row.sampleCount,
+      });
+    }
+    marketCalibrationCache = map;
+    marketCalibrationCacheTime = Date.now();
+    return map;
+  } catch {
+    marketCalibrationCache = new Map();
+    marketCalibrationCacheTime = Date.now();
+    return marketCalibrationCache;
+  }
+}
+
+/** Invalidate the per-(source, market) calibration cache. Called by feedback
+ *  loop after persisting new Platt params. */
+export function invalidateSourceMarketCalibrationCache(): void {
+  marketCalibrationCache = null;
+  marketCalibrationCacheTime = 0;
+}
+
+/**
+ * Persist a per-(source, market) Platt calibration row. Upserts by
+ * (sourceId, market). Called by the feedback loop after fitting.
+ */
+export async function persistSourceMarketCalibration(
+  sourceId: string,
+  market: string,
+  calibrationA: number,
+  calibrationB: number,
+  sampleCount: number,
+  samplesJson?: string
+): Promise<void> {
+  await db.sourceMarketCalibration.upsert({
+    where: { sourceId_market: { sourceId, market } },
+    create: {
+      sourceId,
+      market,
+      calibrationA,
+      calibrationB,
+      sampleCount,
+      samplesJson,
+    },
+    update: {
+      calibrationA,
+      calibrationB,
+      sampleCount,
+      samplesJson,
+    },
+  });
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// A6: Per-(source, market) isotonic fits — JSON blob in ModelState
+// ──────────────────────────────────────────────────────────────────────────────
+
+const MARKET_ISOTONIC_KEY = "source_market_isotonic_fits_v1";
+
+let marketIsotonicCache: Map<string, IsotonicFit> | null = null;
+let marketIsotonicCacheTime = 0;
+const MARKET_ISOTONIC_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Load all per-(source, market) isotonic fits. Keyed by `${sourceId}|${market}`.
+ * Empty map on cold start. Same caching pattern as `loadIsotonicFits`.
+ */
+export async function loadSourceMarketIsotonicFits(): Promise<Map<string, IsotonicFit>> {
+  if (marketIsotonicCache && Date.now() - marketIsotonicCacheTime < MARKET_ISOTONIC_CACHE_TTL_MS) {
+    return marketIsotonicCache;
+  }
+  try {
+    const row = await db.modelState.findUnique({ where: { key: MARKET_ISOTONIC_KEY } });
+    if (!row || !row.notes) {
+      marketIsotonicCache = new Map();
+      marketIsotonicCacheTime = Date.now();
+      return marketIsotonicCache;
+    }
+    const parsed = JSON.parse(row.notes) as Record<string, IsotonicFit>;
+    const map = new Map<string, IsotonicFit>();
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && Array.isArray(v.points) && typeof v.n === "number") {
+        map.set(k, v);
+      }
+    }
+    marketIsotonicCache = map;
+    marketIsotonicCacheTime = Date.now();
+    return map;
+  } catch {
+    marketIsotonicCache = new Map();
+    marketIsotonicCacheTime = Date.now();
+    return marketIsotonicCache;
+  }
+}
+
+/**
+ * Persist the full per-(source, market) isotonic-fits map. Called by the
+ * feedback loop after refitting. Invalidates the cache.
+ */
+export async function persistSourceMarketIsotonicFits(map: Map<string, IsotonicFit>): Promise<void> {
+  const obj: Record<string, IsotonicFit> = {};
+  for (const [k, v] of map.entries()) obj[k] = v;
+  const json = JSON.stringify(obj);
+  await db.modelState.upsert({
+    where: { key: MARKET_ISOTONIC_KEY },
+    create: {
+      key: MARKET_ISOTONIC_KEY,
+      value: map.size,
+      notes: json,
+    },
+    update: {
+      value: map.size,
+      notes: json,
+    },
+  });
+  marketIsotonicCache = null;
+  marketIsotonicCacheTime = 0;
+}

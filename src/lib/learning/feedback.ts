@@ -19,6 +19,11 @@ import { updateEloRatingsForDate } from "./elo";
 import {
   persistIsotonicFits,
   invalidateMarketQualityCache,
+  // A6: per-(source, market) calibration persistence + cache invalidation
+  persistSourceMarketCalibration,
+  persistSourceMarketIsotonicFits,
+  invalidateSourceMarketCalibrationCache,
+  loadSourceMarketIsotonicFits,
 } from "./calibration-store";
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -300,6 +305,12 @@ export async function processResultsForDate(dateStr: string): Promise<{
   // Per-(source, league) samples — used to fit per-league Platt params.
   // Key: `${sourceId}|${leagueId}`. Falls back to global if league is null.
   const leagueCalibrationSamples = new Map<string, Array<{ pred: number; actual: number }>>();
+  // ── A6: Per-(source, market) samples ─────────────────────────────────────
+  // Key: `${sourceId}|${market}` where market ∈ {btts, ou15, ou25, ou35}.
+  // Used to fit per-(source, market) Platt curves so a source well-calibrated
+  // on 1X2 but poorly calibrated on BTTS gets a different curve for BTTS.
+  // Falls back to the per-source 1X2 curve when sampleCount < 10.
+  const marketCalibrationSamples = new Map<string, Array<{ pred: number; actual: number }>>();
   // Per-source Brier samples for rolling 30-day reliability metric.
   const sourceBrierSamples = new Map<string, Array<{ pred: number; actual: number }>>();
   // Per-source CLV samples for rolling 30-day metric.
@@ -431,25 +442,42 @@ export async function processResultsForDate(dateStr: string): Promise<{
     }
 
     // Evaluate each raw source prediction (for source-weight updates)
+    // ── A6: now collects per-(source, market) samples for BTTS, OU25, OU15, OU35
+    // in addition to the legacy 1X2 sample collection. The 1X2 path stays
+    // unchanged (it also drives source.weight updates); the new BTTS/OU paths
+    // ONLY drive per-market calibration (no weight update — those markets are
+    // too sparse for a reliable accuracy signal).
     for (const rp of match.rawPredictions) {
       if (rp.evaluated) continue;
-      // We evaluate on 1X2 only (the most universal market)
-      if (!rp.predicted1X2) continue;
-      const correct = evaluate1X2(result, rp.predicted1X2);
-      await db.rawPrediction.update({
-        where: { id: rp.id },
-        data: { evaluated: true, correct },
-      });
-      const cur = sourceUpdates.get(rp.sourceId) ?? { total: 0, correct: 0 };
-      cur.total += 1;
-      cur.correct += correct ? 1 : 0;
-      sourceUpdates.set(rp.sourceId, cur);
-
-      // Collect (probability, outcome) sample for Platt fitting.
-      // We need the source's stated probability — extract from the payload.
+      // Parse the payload ONCE — used by both 1X2 and per-market paths.
+      type PayloadShape = {
+        probabilities?: {
+          home?: number; draw?: number; away?: number;
+          bttsYes?: number; over25?: number; under25?: number;
+          over15?: number; over35?: number;
+        };
+      };
+      let parsedPayload: PayloadShape | null = null;
       try {
-        const payload = JSON.parse(rp.payloadJson) as { probabilities?: { home?: number; draw?: number; away?: number } };
-        const probs = payload.probabilities;
+        parsedPayload = JSON.parse(rp.payloadJson) as PayloadShape;
+      } catch { /* payload parse failure — skip calibration sample */ }
+      const probs = parsedPayload?.probabilities;
+
+      // ── 1X2 (legacy path — drives source.weight + Brier + CLV) ─────────────
+      if (rp.predicted1X2) {
+        const correct = evaluate1X2(result, rp.predicted1X2);
+        // Don't double-mark if we already marked above (we didn't — 1X2
+        // marking only happens in this loop now).
+        await db.rawPrediction.update({
+          where: { id: rp.id },
+          data: { evaluated: true, correct },
+        });
+        const cur = sourceUpdates.get(rp.sourceId) ?? { total: 0, correct: 0 };
+        cur.total += 1;
+        cur.correct += correct ? 1 : 0;
+        sourceUpdates.set(rp.sourceId, cur);
+
+        // Collect (probability, outcome) sample for Platt fitting.
         if (probs) {
           const pred = rp.predicted1X2 === "1" ? probs.home : rp.predicted1X2 === "2" ? probs.away : probs.draw;
           if (pred !== undefined && pred > 0 && pred < 1) {
@@ -471,7 +499,81 @@ export async function processResultsForDate(dateStr: string): Promise<{
             sourceBrierSamples.set(rp.sourceId, barr);
           }
         }
-      } catch { /* payload parse failure — skip calibration sample */ }
+      }
+
+      // ── A6: BTTS per-(source, market) sample collection ──────────────────
+      // Uses the source's stated `bttsYes` probability (populated by ESPN).
+      // When the source picked "no", the relevant prob is `1 - bttsYes`.
+      if (rp.predictedBTTS && probs?.bttsYes !== undefined) {
+        const correct = evaluateBtts(result, rp.predictedBTTS);
+        const pred = rp.predictedBTTS === "yes"
+          ? probs.bttsYes
+          : 1 - probs.bttsYes;
+        if (pred > 0 && pred < 1) {
+          const key = `${rp.sourceId}|btts`;
+          const arr = marketCalibrationSamples.get(key) ?? [];
+          arr.push({ pred, actual: correct ? 1 : 0 });
+          marketCalibrationSamples.set(key, arr);
+        }
+      }
+
+      // ── A6: OU25 per-(source, market) sample collection ──────────────────
+      // Uses `over25` / `under25` (mutually exclusive). When the source picked
+      // "under", the relevant prob is `1 - over25` (or `under25` directly when
+      // available).
+      if (rp.predictedOU25 && (probs?.over25 !== undefined || probs?.under25 !== undefined)) {
+        const correct = evaluateOu(result, 2.5, rp.predictedOU25);
+        const pred = rp.predictedOU25 === "over"
+          ? (probs.over25 ?? (1 - (probs.under25 ?? 0)))
+          : (probs.under25 ?? (1 - (probs.over25 ?? 0)));
+        if (pred > 0 && pred < 1) {
+          const key = `${rp.sourceId}|ou25`;
+          const arr = marketCalibrationSamples.get(key) ?? [];
+          arr.push({ pred, actual: correct ? 1 : 0 });
+          marketCalibrationSamples.set(key, arr);
+        }
+      }
+
+      // ── A6: OU15 per-(source, market) sample collection ──────────────────
+      if (rp.predictedOU25 && probs?.over15 !== undefined) {
+        // We don't have a `predictedOU15` column — derive from OU25 pick.
+        // The source's OU15 pick is the same direction as OU25 (both over or
+        // both under) since the line is lower/higher but the directional
+        // signal is the same. Only collect when over15 is provided.
+        const ou15Pick = rp.predictedOU25; // same direction
+        const correct = evaluateOu(result, 1.5, ou15Pick);
+        const pred = ou15Pick === "over" ? probs.over15 : 1 - probs.over15;
+        if (pred > 0 && pred < 1) {
+          const key = `${rp.sourceId}|ou15`;
+          const arr = marketCalibrationSamples.get(key) ?? [];
+          arr.push({ pred, actual: correct ? 1 : 0 });
+          marketCalibrationSamples.set(key, arr);
+        }
+      }
+
+      // ── A6: OU35 per-(source, market) sample collection ──────────────────
+      if (rp.predictedOU25 && probs?.over35 !== undefined) {
+        const ou35Pick = rp.predictedOU25; // same direction
+        const correct = evaluateOu(result, 3.5, ou35Pick);
+        const pred = ou35Pick === "over" ? probs.over35 : 1 - probs.over35;
+        if (pred > 0 && pred < 1) {
+          const key = `${rp.sourceId}|ou35`;
+          const arr = marketCalibrationSamples.get(key) ?? [];
+          arr.push({ pred, actual: correct ? 1 : 0 });
+          marketCalibrationSamples.set(key, arr);
+        }
+      }
+
+      // Mark non-1X2 raw predictions as evaluated (without `correct` since
+      // they have no single ground truth — multiple markets were evaluated).
+      // This prevents the loop from re-processing them on the next feedback
+      // pass. 1X2 rows were already marked above with their `correct` value.
+      if (!rp.predicted1X2) {
+        await db.rawPrediction.update({
+          where: { id: rp.id },
+          data: { evaluated: true, correct: null },
+        });
+      }
     }
 
     // ── Per-source CLV sample collection ──────────────────────────────────────
@@ -648,6 +750,74 @@ export async function processResultsForDate(dateStr: string): Promise<{
     } catch (err) {
       console.warn("[feedback] isotonic fit persistence failed:", err);
     }
+  }
+
+  // ── A6: Per-(source, market) Platt + isotonic fitting ──────────────────────
+  // For each (sourceId, market) pair we collected samples for, fit Platt params
+  // and upsert into SourceMarketCalibration. Also fit isotonic when n ≥ 30.
+  // Rolling window: 200 samples per (source, market) — same as per-league.
+  // Falls back to per-source 1X2 Platt in the engine when sampleCount < 10.
+  if (marketCalibrationSamples.size > 0) {
+    const marketIsotonicFits = new Map<string, IsotonicFit>();
+    for (const [key, samples] of marketCalibrationSamples.entries()) {
+      const [sourceId, market] = key.split("|");
+      if (!sourceId || !market) continue;
+      if (samples.length < 5) continue; // need at least a few samples to bother
+
+      // Load existing row (if any) to combine samples
+      const existing = await db.sourceMarketCalibration.findUnique({
+        where: { sourceId_market: { sourceId, market } },
+      });
+      const existingSamples: Array<{ pred: number; actual: number }> = (() => {
+        try { return JSON.parse(existing?.samplesJson ?? "[]") as Array<{ pred: number; actual: number }>; }
+        catch { return []; }
+      })();
+      const combined = [...existingSamples, ...samples].slice(-200);
+      if (combined.length < 10) continue; // not enough to fit reliably
+
+      try {
+        const params: PlattParams = fitPlatt(combined);
+        await persistSourceMarketCalibration(
+          sourceId,
+          market,
+          params.a,
+          params.b,
+          combined.length,
+          JSON.stringify(combined)
+        );
+
+        // Fit isotonic when n ≥ 30 — captures non-monotonic miscalibration.
+        if (combined.length >= 30) {
+          try {
+            const fit = fitIsotonic(combined, { minSamples: 30, minPerBucket: 5 });
+            if (fit.points.length >= 2) {
+              marketIsotonicFits.set(`${sourceId}|${market}`, fit);
+            }
+          } catch {
+            // isotonic fit failed — Platt remains as fallback
+          }
+        }
+      } catch (err) {
+        console.warn(`[feedback] A6 per-market calibration fit failed for ${key}:`, err);
+      }
+    }
+
+    // Persist per-(source, market) isotonic fits — merge with existing so
+    // (source, market) pairs that had no new samples today keep their fit.
+    if (marketIsotonicFits.size > 0) {
+      try {
+        const existing = await loadSourceMarketIsotonicFits();
+        const merged = new Map(existing);
+        for (const [k, v] of marketIsotonicFits.entries()) merged.set(k, v);
+        await persistSourceMarketIsotonicFits(merged);
+      } catch (err) {
+        console.warn("[feedback] A6 per-market isotonic persistence failed:", err);
+      }
+    }
+
+    // Invalidate the in-process cache so the next pipeline phase (predict +
+    // parlays) picks up the fresh calibration curves immediately.
+    invalidateSourceMarketCalibrationCache();
   }
 
   // Compute CLV for top picks & value bets on this date

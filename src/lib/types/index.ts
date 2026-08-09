@@ -30,6 +30,16 @@ export interface RawSourcePrediction {
     home?: number;
     draw?: number;
     away?: number;
+    // ── A6: Per-market raw probabilities — enables per-(source, market)
+    // Platt/isotonic calibration instead of applying the 1X2-trained curve
+    // to BTTS/OU markets. Populated by scrapers that compute these locally
+    // (ESPN) or fetch them directly (the-odds-api with markets=h2h,btts,totals).
+    // Optional — when absent, the engine falls back to the 1X2 calibration.
+    bttsYes?: number;
+    over25?: number;
+    under25?: number;
+    over15?: number;
+    over35?: number;
   };
   // Bookmaker odds if the source exposes them
   odds?: {

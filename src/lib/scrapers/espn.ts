@@ -678,6 +678,15 @@ function buildPredictionFromEvent(
     home: pHome ?? 0.4,
     draw: pDraw ?? 0.3,
     away: pAway ?? 0.3,
+    // ── A6: Per-market raw probabilities — values already computed above,
+    //    just added to the payload so the feedback loop can fit per-(source,
+    //    market) Platt/isotonic curves. Without these, the engine applies the
+    //    1X2-trained calibration to BTTS/OU markets (wrong curve shape).
+    bttsYes: pBttsYes,
+    over25: pOver25 ?? 0.55,
+    under25: 1 - (pOver25 ?? 0.55),
+    over15: pOver15,
+    over35: pOver35,
   };
 
   // Build decimal odds from probabilities when book odds aren't available

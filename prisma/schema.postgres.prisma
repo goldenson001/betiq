@@ -47,6 +47,33 @@ model Source {
 
   predictions RawPrediction[]
   leagueCalibrations SourceLeagueCalibration[]
+  marketCalibrations SourceMarketCalibration[]
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Per-market calibration (A6) — each source can be well-calibrated on 1X2 but
+// poorly calibrated on BTTS or Over/Under. This table stores separate Platt
+// params for each (source, market) pair, fitted from samples collected in the
+// feedback loop. Markets supported: 1x2, btts, ou15, ou25, ou35, dc, ah, dnb.
+//
+// COLD START: when sampleCount < 10, the engine falls back to the source's
+// 1X2-trained Platt params (Source.calibrationA/B). This prevents regressing
+// to identity (a=1, b=0) on markets with sparse data.
+// ──────────────────────────────────────────────────────────────────────────────
+model SourceMarketCalibration {
+  id            String   @id @default(cuid())
+  sourceId      String
+  source        Source   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  market        String   // "1x2" | "btts" | "ou15" | "ou25" | "ou35" | "dc" | "ah" | "dnb"
+  // Platt params — identity (a=1, b=0) until enough samples accumulate.
+  calibrationA  Float    @default(1)
+  calibrationB  Float    @default(0)
+  sampleCount   Int      @default(0)
+  samplesJson   String?
+  lastUpdated   DateTime @updatedAt
+
+  @@unique([sourceId, market])
+  @@index([market])
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -303,6 +330,12 @@ model ParlayTierStats {
   rollingWinRate  Float @default(0)
   lifetimeWinRate Float @default(0)
   recentResultsJson String?
+  // ── A4: Per-tier adaptive haircut ──────────────────────────────────────────
+  // Rolling avg of theoretical combinedProbability at recommendation time.
+  // Compared against rollingWinRate to derive the per-tier overconfidence
+  // multiplier (replaces the hardcoded 0.92 haircut). Backfilled from
+  // recentResultsJson[].combinedProb on first migration run.
+  avgTheoreticalProb Float @default(0)
   updatedAt   DateTime @updatedAt
 }
 

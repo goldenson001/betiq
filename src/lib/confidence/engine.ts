@@ -52,12 +52,13 @@ import {
   loadAllParlayTierStats,
   loadSourceMLInfo,
   getMLWeights,
+  computeTierHaircut,
   type LegInput,
   type LegMLScore,
   type ParlayTierStatsRow,
   type SourceMLInfo,
 } from "@/lib/learning/parlay-ml";
-import { loadIsotonicFits, loadRecentRoi } from "@/lib/learning/calibration-store";
+import { loadIsotonicFits, loadRecentRoi, loadSourceMarketCalibrations, loadSourceMarketIsotonicFits } from "@/lib/learning/calibration-store";
 import { loadMarketLeagueClvMap } from "@/lib/learning/feedback";
 import { writePickAudit } from "@/lib/audit/pick-audit";
 import { recordStakeRecommendations, type StakeRecommendation } from "@/lib/audit/stake-ledger";
@@ -142,7 +143,12 @@ function evaluateParlay(legs: ParlayLeg[]): ParlayCandidate {
  */
 function evaluateParlayWithML(
   legs: ParlayLeg[],
-  legMLScores: LegMLScore[]
+  legMLScores: LegMLScore[],
+  /** A4: Per-tier adaptive haircut. When provided AND mature (sampleCount ≥ 10
+   *  with non-zero avgTheoreticalProb), the haircut is derived from
+   *  observedWinRate / avgTheoreticalProb instead of the flat 0.92. Falls
+   *  back to LEGACY_PARLAY_HAIRCUT on cold start or when null. */
+  tierStats?: ParlayTierStatsRow | null
 ): ParlayCandidate {
   if (legs.length === 0) return evaluateParlay([]);
 
@@ -152,18 +158,24 @@ function evaluateParlayWithML(
   // together for a parlay, the overconfidence compounds: 0.80 × 0.80 = 0.64
   // theoretical, but realized is closer to 0.49 (0.70 × 0.70).
   //
-  // To bring the parlay math closer to realized win rates, we apply an 8%
-  // haircut to each leg's adjustedProb BEFORE multiplying. Combined with the
-  // existing 0.7/0.3 blend in computeLegMLScore (calibrated prob × 0.7 +
-  // reliability × 0.3), the effective discount on a 0.80 stated prob is:
-  //   adjustedProb (no haircut) = 0.80 × 0.7 + reliability × 0.3
-  //                              ≈ 0.80 × 0.7 + 0.78 × 0.3 = 0.794
-  //   adjustedProb (with 0.92 haircut) = 0.794 × 0.92 = 0.730
+  // A4 (this change): the haircut is now PER-TIER ADAPTIVE. Instead of a flat
+  // 0.92 discount, we compute the ratio of realized vs theoretical win rate
+  // for this tier and use that as the multiplier (clamped to [0.70, 0.98]).
+  // - A tier that realizes at 60% with 70% theoretical → multiplier 0.857
+  // - A tier that realizes at 70% with 70% theoretical → multiplier 0.98 (cap)
+  // - A tier that realizes at 50% with 70% theoretical → multiplier 0.70 (floor)
+  // Cold start (sampleCount < 10 or no avgTheoreticalProb) → 0.92 legacy.
   //
+  // Combined with the existing 0.7/0.3 blend in computeLegMLScore (calibrated
+  // prob × 0.7 + reliability × 0.3), the effective discount on a 0.80 stated
+  // prob with the legacy 0.92 haircut is:
+  //   adjustedProb (no haircut) = 0.80 × 0.7 + reliability × 0.3 ≈ 0.794
+  //   adjustedProb (with 0.92 haircut) = 0.794 × 0.92 = 0.730
   // So a 0.80 stated prob leg contributes 0.730 to the parlay product — close
-  // to the ~0.70 realized rate. This single change transforms the parlay math
-  // from "theoretical optimism" to "realistic expectation".
-  const PARLAY_PROB_HAIRCUT = 0.92;
+  // to the ~0.70 realized rate. With A4, this discount now tracks each tier's
+  // actual overconfidence, so well-calibrated tiers pay less of a penalty and
+  // chronically overconfident tiers pay more.
+  const PARLAY_PROB_HAIRCUT = computeTierHaircut(tierStats);
   const rawCombinedProbability = legs.reduce(
     (p, _, i) => p * (legMLScores[i].adjustedProb * PARLAY_PROB_HAIRCUT),
     1
@@ -281,7 +293,9 @@ function buildGreedyParlayML(
      * fixture, only to FILTER OUT legs where H2H actively contradicts the pick.
      */
     minH2HAgreement?: number;
-  }
+  },
+  /** A4: Per-tier adaptive haircut — passed through to evaluateParlayWithML. */
+  tierStats?: ParlayTierStatsRow | null
 ): ParlayCandidate {
   const EXCLUDED = new Set(["bet_builder", "win_btts", "correct_score", "htft"]);
   const minRel = opts.minReliability ?? 0;
@@ -327,7 +341,7 @@ function buildGreedyParlayML(
       const trial = [...legs, leg];
       const trialML = trial.map((l) => legMLMap.get(l.predictionId)!).filter(Boolean);
       if (trialML.length !== trial.length) continue; // missing ML score — skip
-      const cand = evaluateParlayWithML(trial, trialML);
+      const cand = evaluateParlayWithML(trial, trialML, tierStats);
       if (cand.combinedProbability < opts.minCombinedProb) continue;
       // Greedy on expected value — but the EV is now computed with ML-adjusted
       // probabilities, so safer legs (higher reliability) naturally score
@@ -348,7 +362,7 @@ function buildGreedyParlayML(
     // Fallback: if any leg is missing an ML score, evaluate without ML
     return evaluateParlay(legs);
   }
-  return evaluateParlayWithML(legs, finalML);
+  return evaluateParlayWithML(legs, finalML, tierStats);
 }
 
 /**
@@ -372,7 +386,9 @@ function buildTargetOddsParlayML(
      */
     minH2HAgreement?: number;
   },
-  usedMatchIds: Set<string>
+  usedMatchIds: Set<string>,
+  /** A4: Per-tier adaptive haircut — passed through to evaluateParlayWithML. */
+  tierStats?: ParlayTierStatsRow | null
 ): ParlayCandidate {
   const EXCLUDED = new Set(["bet_builder", "win_btts", "correct_score", "htft"]);
   const tolerance = opts.tolerance ?? 0.25;
@@ -441,7 +457,7 @@ function buildTargetOddsParlayML(
   if (finalML.length !== legs.length) {
     return evaluateParlay(legs);
   }
-  return evaluateParlayWithML(legs, finalML);
+  return evaluateParlayWithML(legs, finalML, tierStats);
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -504,7 +520,9 @@ function buildTargetOddsParlayML(
 function buildBttsWinValueParlay(
   allLegs: ParlayLeg[],
   legMLMap: Map<string, LegMLScore>,
-  usedMatchIds: Set<string>
+  usedMatchIds: Set<string>,
+  /** A4: Per-tier adaptive haircut — passed through to evaluateParlayWithML. */
+  tierStats?: ParlayTierStatsRow | null
 ): ParlayCandidate {
   const SAFE_MARKETS = new Set(["1x2", "double_chance", "dnb"]);
 
@@ -581,7 +599,7 @@ function buildBttsWinValueParlay(
       if (!safeML) continue;
 
       const trialLegs = [bttsLeg, safeLeg];
-      const trial = evaluateParlayWithML(trialLegs, [bttsML, safeML]);
+      const trial = evaluateParlayWithML(trialLegs, [bttsML, safeML], tierStats);
 
       // Hard filter: combined odds must land in target band
       if (trial.combinedOdds < TARGET_ODDS_MIN) continue;
@@ -946,6 +964,13 @@ export async function buildAndPersistParlays(
   // Passed into computeLegMLScore so per-source probabilities are calibrated
   // with isotonic when available (n ≥ 30), falling back to Platt.
   const isotonicFitsMap = await loadIsotonicFits();
+  // ── A6: Load per-(source, market) Platt + isotonic calibration ─────────────
+  // When a (sourceId, market) row exists with sampleCount ≥ 10, the parlay-ML
+  // per-leg scoring uses the market-specific Platt curve instead of the
+  // 1X2-trained fallback. Cold start (no rows) → falls back to per-source 1X2
+  // (legacy behavior) — no regression.
+  const marketCalibrationMap = await loadSourceMarketCalibrations();
+  const marketIsotonicFitsMap = await loadSourceMarketIsotonicFits();
   // ── NEW (gap B8): Warm up the auto-tuned ML weight cache ──────────────────
   // Triggers a DB read of ModelState.ml_weights_v1 the first time. Subsequent
   // calls return the cached vector. The backtest harness invalidates the
@@ -1015,6 +1040,9 @@ export async function buildAndPersistParlays(
       marketLeagueClv: marketClv,
       // ── B8: Past H2H JSON for ML reliability scoring ──────────────────
       h2hJson: info.h2hJson,
+      // ── A6: Per-(source, market) calibration maps ───────────────────────
+      marketCalibrationMap,
+      marketIsotonicFits: marketIsotonicFitsMap,
     };
     const mlScore = computeLegMLScore(legInput, tierWinRate, tierSampleCount, isotonicFitsMap);
     legMLMap.set(leg.predictionId, mlScore);
@@ -1170,7 +1198,10 @@ export async function buildAndPersistParlays(
       minConsensus: ENGINE_CONFIG.SAFEST_MIN_LEG_SOURCES,
       minReliability: 0.78,
       minH2HAgreement: 0.60,
-    }
+    },
+    // A4: per-tier adaptive haircut — look up under new + legacy tier name
+    // so historical samples carry over from the v2 system.
+    tierStatsMap.get("safe_double") ?? tierStatsMap.get("safest") ?? null
   );
   for (const leg of safest.legs) markMatchUsed(leg.matchId);
 
@@ -1185,7 +1216,8 @@ export async function buildAndPersistParlays(
     allLegs.filter((l) => canUseMatch(l.matchId)),
     legMLMap,
     { targetOdds: 3.2, tolerance: 0.30, minLegProb: 0.65, maxLegs: 2, minLegs: 2, minReliability: 0.68, minH2HAgreement: 0.50 },
-    new Set<string>() // allow overlap with safe_double's matches if elite
+    new Set<string>(), // allow overlap with safe_double's matches if elite
+    tierStatsMap.get("value_double") ?? tierStatsMap.get("odds_3_a") ?? null
   );
   for (const leg of mediumRisk.legs) markMatchUsed(leg.matchId);
 
@@ -1206,7 +1238,8 @@ export async function buildAndPersistParlays(
       minConsensus: 2,
       minReliability: 0.72,
       minH2HAgreement: 0.55,
-    }
+    },
+    tierStatsMap.get("safe_treble") ?? tierStatsMap.get("medium_risk") ?? null
   );
   for (const leg of highRisk.legs) markMatchUsed(leg.matchId);
 
@@ -1229,7 +1262,8 @@ export async function buildAndPersistParlays(
   let bttsWinValue = poolSkipped ? emptyCandidate() : buildBttsWinValueParlay(
     allLegs.filter((l) => canUseMatch(l.matchId)),
     legMLMap,
-    usedMatchIds
+    usedMatchIds,
+    tierStatsMap.get("btts_win_value") ?? null
   );
   for (const leg of bttsWinValue.legs) markMatchUsed(leg.matchId);
 
@@ -1308,7 +1342,18 @@ export async function buildAndPersistParlays(
       if (survivingLegs.length === 0) {
         reeval = evaluateParlay([]);
       } else if (survivingML.length === survivingLegs.length) {
-        reeval = evaluateParlayWithML(survivingLegs, survivingML);
+        // A4: pass the tier's stats so the dedup re-eval uses the same
+        // adaptive haircut as the original build. `key` is the v3 tier name
+        // (e.g. "safe_double"). Look up legacy name as a fallback so tiers
+        // with only historical samples under the legacy name still get the
+        // adaptive haircut once they mature.
+        const tierKey = key as string;
+        const legacyKey = tierKey === "safe_double" ? "safest"
+          : tierKey === "value_double" ? "odds_3_a"
+          : tierKey === "safe_treble" ? "medium_risk"
+          : undefined;
+        const tierStatsForReeval = tierStatsMap.get(tierKey) ?? (legacyKey ? tierStatsMap.get(legacyKey) : undefined) ?? null;
+        reeval = evaluateParlayWithML(survivingLegs, survivingML, tierStatsForReeval);
       } else {
         reeval = evaluateParlay(survivingLegs);
       }

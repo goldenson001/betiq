@@ -48,7 +48,12 @@
 
 import { db } from "@/lib/db";
 import { applyPlatt, applyIsotonic, sigmoid, type IsotonicFit } from "./calibration";
-import { loadMLWeights, type MLWeightVector } from "./calibration-store";
+import {
+  loadMLWeights,
+  type MLWeightVector,
+  type SourceMarketCalibrationRow,
+  MIN_MARKET_SAMPLES_FOR_PLATT,
+} from "./calibration-store";
 import { computeH2HAgreement, type H2HAgreementResult } from "@/lib/prediction/h2h";
 import { reliabilityAdjustedWeight } from "@/lib/prediction/engine";
 
@@ -73,8 +78,8 @@ export interface LegInput {
     weight: number;       // source weight [0.1, 0.95]
     brier30d: number;     // 0 (perfect) to 0.25 (random)
     clv30d: number;       // positive = good
-    calibrationA: number; // Platt a
-    calibrationB: number; // Platt b
+    calibrationA: number; // Platt a (1X2-trained, fallback for non-1X2 markets)
+    calibrationB: number; // Platt b (1X2-trained, fallback for non-1X2 markets)
     /** Source's stated probability for THIS selection (raw, before Platt). */
     rawProb: number;
   }>;
@@ -83,6 +88,14 @@ export interface LegInput {
   marketLeagueClv: number | null;
   /** Past head-to-head JSON from ESPN summary (stored on Match.h2hJson). */
   h2hJson?: string | null;
+  // ── A6: Per-(source, market) calibration ────────────────────────────────
+  // When provided, each leg's per-source raw probability is calibrated with
+  // the (sourceId, market)-specific Platt curve (when sampleCount ≥ 10) or
+  // isotonic fit (when n ≥ 30), instead of the 1X2-trained fallback.
+  // Keyed by `${sourceId}|${market}`. Falls back to per-source 1X2 Platt
+  // when a (source, market) pair has no row yet (cold start).
+  marketCalibrationMap?: Map<string, SourceMarketCalibrationRow> | null;
+  marketIsotonicFits?: Map<string, IsotonicFit> | null;
 }
 
 export interface LegMLScore {
@@ -128,6 +141,48 @@ export interface ParlayTierStatsRow {
   rollingWinRate: number;
   lifetimeWinRate: number;
   sampleCount: number; // = totalParlays
+  // ── A4: Rolling avg of theoretical combinedProbability at recommendation
+  // time. Compared against rollingWinRate to derive the per-tier
+  // overconfidence multiplier (replaces the hardcoded 0.92 haircut).
+  avgTheoreticalProb: number;
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// A4: Per-tier adaptive haircut
+// ──────────────────────────────────────────────────────────────────────────────
+// Replaces the hardcoded 0.92 probability haircut with a tier-adaptive
+// multiplier derived from realized vs theoretical win rates:
+//
+//   multiplier = clamp(observedWinRate / avgTheoreticalProb, 0.70, 0.98)
+//
+// - If a tier's parlays realize at 60% but theoretical was 70%, multiplier =
+//   0.857 → legs' adjustedProb gets discounted by ~14% before the parlay
+//   product, instead of the flat 8% haircut.
+// - If a tier OUTPERFORMS theoretical (rare but possible), the clamp at 0.98
+//   prevents inflating the parlay math beyond 2% discount — we never BOOST
+//   probabilities, only discount overconfidence.
+// - Cold start (sampleCount < 10 OR avgTheoreticalProb === 0) → fall back to
+//   the legacy 0.92 haircut. No regression for new tiers.
+//
+// The lower clamp at 0.70 prevents pathological collapse — even a tier that
+// realizes at 50% of theoretical still gets a 0.70 multiplier, not 0.50.
+// This keeps Kelly stakes positive (barely) so the Bayesian feedback loop can
+// still learn from the tier's outcomes.
+export const LEGACY_PARLAY_HAIRCUT = 0.92;
+export const MIN_TIER_HAIRCUT = 0.70;
+export const MAX_TIER_HAIRCUT = 0.98;
+export const MIN_TIER_SAMPLES_FOR_ADAPTIVE = 10;
+
+export function computeTierHaircut(tierStats: ParlayTierStatsRow | null | undefined): number {
+  if (!tierStats) return LEGACY_PARLAY_HAIRCUT;
+  if (tierStats.sampleCount < MIN_TIER_SAMPLES_FOR_ADAPTIVE) return LEGACY_PARLAY_HAIRCUT;
+  if (!tierStats.avgTheoreticalProb || tierStats.avgTheoreticalProb <= 0) return LEGACY_PARLAY_HAIRCUT;
+  const observed = tierStats.rollingWinRate > 0
+    ? tierStats.rollingWinRate
+    : tierStats.lifetimeWinRate;
+  if (observed <= 0) return MIN_TIER_HAIRCUT;
+  const ratio = observed / tierStats.avgTheoreticalProb;
+  return Math.max(MIN_TIER_HAIRCUT, Math.min(MAX_TIER_HAIRCUT, ratio));
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -220,6 +275,47 @@ function calibrateSourceProb(
   return applyPlatt(rawProb, calibrationA, calibrationB);
 }
 
+/**
+ * A6: Per-(source, market) calibration-aware variant of `calibrateSourceProb`.
+ *
+ * Resolution order:
+ *   1. Per-(source, market) isotonic fit (n ≥ 30) — best non-parametric cal.
+ *   2. Per-(source, market) Platt params (sampleCount ≥ 10) — market-specific.
+ *   3. Per-source 1X2 isotonic fit (n ≥ 30) — legacy fallback (B1 gap).
+ *   4. Per-source 1X2 Platt params — identity when no samples yet.
+ *
+ * Cold-start behavior: when (source, market) has no row yet OR fewer than
+ * MIN_MARKET_SAMPLES_FOR_PLATT samples, we fall back to the per-source 1X2
+ * Platt params. This is BETTER than identity (a=1, b=0) because the 1X2 curve
+ * at least encodes the source's general over/underconfidence bias.
+ */
+function calibrateSourceProbForMarket(
+  rawProb: number,
+  sourceId: string,
+  market: string,
+  fallbackA: number,
+  fallbackB: number,
+  fallbackIsotonic: IsotonicFit | null | undefined,
+  marketCalibrationMap: Map<string, SourceMarketCalibrationRow> | null | undefined,
+  marketIsotonicFits: Map<string, IsotonicFit> | null | undefined
+): number {
+  const key = `${sourceId}|${market}`;
+  const marketIso = marketIsotonicFits?.get(key);
+  if (marketIso && marketIso.points.length >= 2 && marketIso.n >= 30) {
+    try {
+      return applyIsotonic(rawProb, marketIso);
+    } catch {
+      // fall through
+    }
+  }
+  const marketRow = marketCalibrationMap?.get(key);
+  if (marketRow && marketRow.sampleCount >= MIN_MARKET_SAMPLES_FOR_PLATT) {
+    return applyPlatt(rawProb, marketRow.calibrationA, marketRow.calibrationB);
+  }
+  // Fall back to per-source 1X2 calibration (legacy behavior)
+  return calibrateSourceProb(rawProb, fallbackA, fallbackB, fallbackIsotonic);
+}
+
 // ──────────────────────────────────────────────────────────────────────────────
 // Per-leg ML scoring
 // ──────────────────────────────────────────────────────────────────────────────
@@ -257,11 +353,28 @@ export function computeLegMLScore(
   // ── Component 1: Calibrated probability ─────────────────────────────────
   // Weighted average of per-source calibrated probabilities (isotonic when
   // available, Platt otherwise), then re-normalized to [0, 1].
+  //
+  // A6: When `marketCalibrationMap` is provided, the per-source raw prob is
+  // calibrated with the (sourceId, market)-specific curve instead of the
+  // 1X2-trained fallback. This is the core A6 change — without it, a BTTS leg
+  // from a source well-calibrated on 1X2 but poorly calibrated on BTTS gets
+  // the wrong curve applied, producing systematically biased adjustedProbs.
   let weightedProb = 0;
   let weightSum = 0;
   for (const s of leg.sources) {
     const isoFit = isotonicFits?.get(s.sourceId);
-    const calibrated = calibrateSourceProb(s.rawProb, s.calibrationA, s.calibrationB, isoFit ?? null);
+    const calibrated = leg.marketCalibrationMap
+      ? calibrateSourceProbForMarket(
+          s.rawProb,
+          s.sourceId,
+          leg.market,
+          s.calibrationA,
+          s.calibrationB,
+          isoFit ?? null,
+          leg.marketCalibrationMap,
+          leg.marketIsotonicFits
+        )
+      : calibrateSourceProb(s.rawProb, s.calibrationA, s.calibrationB, isoFit ?? null);
     weightedProb += s.weight * calibrated;
     weightSum += s.weight;
   }
@@ -441,6 +554,7 @@ export async function loadParlayTierStats(tier: string): Promise<ParlayTierStats
       rollingWinRate: 0,
       lifetimeWinRate: 0,
       sampleCount: 0,
+      avgTheoreticalProb: 0,
     };
   }
   return {
@@ -452,6 +566,7 @@ export async function loadParlayTierStats(tier: string): Promise<ParlayTierStats
     rollingWinRate: row.rollingWinRate,
     lifetimeWinRate: row.lifetimeWinRate,
     sampleCount: row.totalParlays,
+    avgTheoreticalProb: row.avgTheoreticalProb ?? 0,
   };
 }
 
@@ -469,6 +584,7 @@ export async function loadAllParlayTierStats(): Promise<Map<string, ParlayTierSt
       rollingWinRate: row.rollingWinRate,
       lifetimeWinRate: row.lifetimeWinRate,
       sampleCount: row.totalParlays,
+      avgTheoreticalProb: row.avgTheoreticalProb ?? 0,
     });
   }
   return map;
@@ -523,6 +639,16 @@ export async function updateParlayTierStats(
   // If we have fewer than 5 samples, the EMA is unreliable — fall back to lifetime.
   const rollingWinRate = totalParlays >= 5 ? ema : lifetimeWinRate;
 
+  // ── A4: Rolling avg of theoretical combinedProb (for adaptive haircut) ─────
+  // Computed as the simple mean of combinedProb across the recent window.
+  // We use a simple mean (not EMA) because theoretical prob is a per-pick
+  // property, not a time-series signal — we want the average "what the model
+  // claimed" to compare against "what actually happened".
+  const theoreticalWindow = recent.slice(-30);
+  const avgTheoreticalProb = theoreticalWindow.length > 0
+    ? theoreticalWindow.reduce((sum, r) => sum + (r.combinedProb ?? 0), 0) / theoreticalWindow.length
+    : (existing?.avgTheoreticalProb ?? 0);
+
   await db.parlayTierStats.upsert({
     where: { tier },
     create: {
@@ -534,6 +660,7 @@ export async function updateParlayTierStats(
       rollingWinRate,
       lifetimeWinRate,
       recentResultsJson: JSON.stringify(recent),
+      avgTheoreticalProb,
     },
     update: {
       totalParlays,
@@ -543,6 +670,7 @@ export async function updateParlayTierStats(
       rollingWinRate,
       lifetimeWinRate,
       recentResultsJson: JSON.stringify(recent),
+      avgTheoreticalProb,
     },
   });
 }
