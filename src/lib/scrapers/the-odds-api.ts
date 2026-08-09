@@ -52,7 +52,7 @@ interface OddsApiEvent {
   }[];
 }
 
-interface OddsApiResponse extends Array<OddsApiEvent> {}
+type OddsApiResponse = OddsApiEvent[];
 
 /**
  * Scrape the-odds-api for today's soccer matches with real bookmaker odds.
