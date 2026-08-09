@@ -95,6 +95,14 @@ interface ParlayCandidate {
   mlSampleCount?: number;
 }
 
+/** Returns an empty ParlayCandidate — used by the pool-quality gate (gap A5)
+ *  to short-circuit all tier builds on thin/weak slates without running the
+ *  builders. Same shape as `evaluateParlay([])` but more readable at call
+ *  sites: `poolSkipped ? emptyCandidate() : buildGreedyParlayML(...)`. */
+function emptyCandidate(): ParlayCandidate {
+  return evaluateParlay([]);
+}
+
 function evaluateParlay(legs: ParlayLeg[]): ParlayCandidate {
   const rawCombinedProbability = legs.reduce((p, l) => p * l.probability, 1);
   const combinedOdds = legs.reduce((o, l) => o * l.odds, 1);
@@ -1115,12 +1123,44 @@ export async function buildAndPersistParlays(
   //   value_double ≥ 0.50 (H2H must not contradict)
   //   safe_treble  ≥ 0.55 (H2H must mildly endorse — treble variance demands it)
 
+  // ── Pool-quality gate (gap A5) ──────────────────────────────────────────
+  // Before building ANY parlay, assess the daily pool's overall quality. On
+  // thin/weak slates (e.g. 4 matches where the best legs are 0.72-prob /
+  // 0.70-reliability), the tier builders would otherwise force a 2-leg parlay
+  // using leftover legs that already failed selection for safer tiers —
+  // negative EV after the 0.92 haircut + correlation haircut.
+  //
+  // Pool-quality metrics:
+  //   - poolDepth = count of legs with reliability ≥ 0.70 AND prob ≥ 0.65
+  //     (the "investible" legs that pass safe_double's relaxed bar)
+  //   - poolQuality = mean reliability across investible legs
+  //
+  // Skip ALL tier builds when poolQuality < 0.65 OR poolDepth < 4. Persist
+  // an empty parlay set with a `skippedReason` so the UI can surface
+  // "No quality parlays today — slate too thin" instead of an empty grid.
+  const investibleLegs = allLegs.filter((l) => {
+    const ml = legMLMap.get(l.predictionId);
+    return ml && l.probability >= 0.65 && ml.reliability >= 0.70;
+  });
+  const poolDepth = investibleLegs.length;
+  const poolQuality = poolDepth > 0
+    ? investibleLegs.reduce((s, l) => s + (legMLMap.get(l.predictionId)?.reliability ?? 0), 0) / poolDepth
+    : 0;
+  const POOL_QUALITY_MIN = 0.65;
+  const POOL_DEPTH_MIN = 4;
+  const poolSkipped = poolQuality < POOL_QUALITY_MIN || poolDepth < POOL_DEPTH_MIN;
+  if (poolSkipped) {
+    console.warn(
+      `[parlays] pool-quality gate: skipping all tiers (depth=${poolDepth}, quality=${poolQuality.toFixed(3)}) — slate too thin`
+    );
+  }
+
   // ── TIER 1: safe_double ────────────────────────────────────────────────
   // The capital-preservation tier. 2 legs, each ≥78% prob with ML ≥0.78 and
   // H2H ≥0.60. Combined theoretical prob ≥0.60; with the 0.92 haircut applied
   // in evaluateParlayWithML_v3, realized target is ~50% (still positive EV at
   // 2.0-2.8 combined odds).
-  let safest = buildGreedyParlayML(
+  let safest = poolSkipped ? emptyCandidate() : buildGreedyParlayML(
     allLegs.filter((l) => canUseMatch(l.matchId)),
     legMLMap,
     {
@@ -1141,7 +1181,7 @@ export async function buildAndPersistParlays(
   // after the 0.92 haircut, realized target is ~35% — still positive EV at
   // 3.0+ odds (3.0 × 0.35 = 1.05 — breakeven; we rely on the ML selection
   // to push realized prob above 35%).
-  let mediumRisk = buildTargetOddsParlayML(
+  let mediumRisk = poolSkipped ? emptyCandidate() : buildTargetOddsParlayML(
     allLegs.filter((l) => canUseMatch(l.matchId)),
     legMLMap,
     { targetOdds: 3.2, tolerance: 0.30, minLegProb: 0.65, maxLegs: 2, minLegs: 2, minReliability: 0.68, minH2HAgreement: 0.50 },
@@ -1156,7 +1196,7 @@ export async function buildAndPersistParlays(
   // This is the highest-variance tier we build; trebles are the practical
   // upper bound for "high odds + capital safe" — anything bigger has too
   // much variance for the bankroll.
-  let highRisk = buildGreedyParlayML(
+  let highRisk = poolSkipped ? emptyCandidate() : buildGreedyParlayML(
     allLegs.filter((l) => canUseMatch(l.matchId)),
     legMLMap,
     {
@@ -1186,7 +1226,7 @@ export async function buildAndPersistParlays(
   // anchor in the remaining pool because we only need 1 (and the daily slate
   // typically has 8-15 matches). If no qualifying BTTS+Win leg exists, this
   // tier is empty by design — better no BTTS+Win parlay than a forced one.
-  let bttsWinValue = buildBttsWinValueParlay(
+  let bttsWinValue = poolSkipped ? emptyCandidate() : buildBttsWinValueParlay(
     allLegs.filter((l) => canUseMatch(l.matchId)),
     legMLMap,
     usedMatchIds

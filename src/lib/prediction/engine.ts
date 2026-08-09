@@ -18,6 +18,7 @@ import { getCombinedRiskState } from "@/lib/audit/risk-context";
 import { getBankrollState } from "@/lib/audit/bankroll";
 import { loadMarketLeagueClvMap } from "@/lib/learning/feedback";
 import { loadEloProbability, DEFAULT_ELO } from "@/lib/learning/elo";
+import { computeLineMovement } from "@/lib/learning/clv";
 import { fitGoalModel, goalModelOverUnder, goalModelBtts, goalModelCorrectScore, goalModelMostLikelyScore, goalModel1X2, type GoalModelFit } from "./poisson";
 import { h2hProbability } from "./h2h";
 import { formProbability } from "./form-model";
@@ -195,34 +196,29 @@ function consensusBoost(sourceCount: number): number {
  *
  * Returns a delta to ADD to the home-win probability (negative = shift away
  * from home, toward away/draw).
+ *
+ * NOTE: The old `formAdjustment` function (form-score + rest-day combined)
+ * was REMOVED in gap A1. The form signal is now ONLY applied inside
+ * `computeResearchBlend` at FORM_WEIGHT (30%) — applying it again as a
+ * post-blend nudge was a double-count that systematically inflated
+ * form-favored teams. The rest-day signal (which is NOT in the form-model)
+ * is preserved as a separate `restDayAdjustment` function below.
  */
-function formAdjustment(
-  homeForm?: string | null,
-  awayForm?: string | null,
-  homeVenueForm?: string | null,
-  awayVenueForm?: string | null,
+
+/**
+ * Rest-day penalty — extracted from the old `formAdjustment` so the form
+ * signal is NOT double-applied. The form-model already contributes 30% to
+ * `computeResearchBlend`, so applying `formAdjustment` again on top was a
+ * double-count. The rest-day signal is NOT in the form-model, so it MUST
+ * stay as a post-blend nudge.
+ *
+ * Returns a delta to ADD to the home-win probability (negative = shift away
+ * from home, toward away/draw).
+ */
+function restDayAdjustment(
   restDaysHome?: number | null,
   restDaysAway?: number | null
 ): number {
-  // ── Form component (uses venue-split when available) ──────────────────────
-  const formScore = (overall?: string | null, venue?: string | null) => {
-    const s = venue ?? overall;
-    if (!s) return 0;
-    const recent = s.slice(0, 5);
-    let w = 0, l = 0;
-    for (const c of recent) {
-      if (c === "W") w++;
-      else if (c === "L") l++;
-    }
-    return w - l;
-  };
-  const homeScore = formScore(homeForm, homeVenueForm);
-  const awayScore = formScore(awayForm, awayVenueForm);
-  // Each unit of net form differential = 0.008 shift, capped at ±0.04
-  let delta = (homeScore - awayScore) * 0.008;
-  delta = Math.max(-0.04, Math.min(0.04, delta));
-
-  // ── Rest-day penalty (A3) ─────────────────────────────────────────────────
   const threshold = ENGINE_CONFIG.REST_PENALTY_THRESHOLD;
   const perDay = ENGINE_CONFIG.REST_PENALTY_PER_DAY;
   const maxPenalty = ENGINE_CONFIG.REST_PENALTY_MAX;
@@ -236,10 +232,9 @@ function formAdjustment(
   const awayRestPenalty = restPenalty(restDaysAway);
   // Apply: home penalty shifts AWAY from home (negative delta), away penalty
   // shifts TOWARD home (positive delta). Net effect = (awayPenalty - homePenalty).
-  delta += awayRestPenalty - homeRestPenalty;
-
-  // Final cap at ±0.06 (slightly wider than the old ±0.04 to accommodate rest-day)
-  return Math.max(-0.06, Math.min(0.06, delta));
+  // Final cap at ±0.04 (rest-day only, narrower than the old combined ±0.06).
+  const delta = awayRestPenalty - homeRestPenalty;
+  return Math.max(-0.04, Math.min(0.04, delta));
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -615,6 +610,12 @@ interface MatchContext {
   // Used by the value-bet + safe-high-odds filters to auto-throttle markets
   // where the model has been miscalibrated recently.
   marketQuality?: Map<string, MarketQuality> | null;
+  // ── Odds-snapshot timeline (NEW — closes audit gap A2) ────────────────────
+  // Parsed from Match.oddsSnapshotsJson. Each entry is { capturedAt, oddsJson }.
+  // Used by gen1X2 to apply a ±0.02 steam-move nudge: if the line moved TOWARD
+  // our pick (odds shortened), bump probability; if it moved AWAY, reduce.
+  // Requires ≥2 snapshots — skipped on cold start (no mid-day snapshot yet).
+  oddsSnapshots?: Array<{ capturedAt: string; oddsJson: string }> | null;
   /**
    * Real bookmaker odds scraped from external sources, when available.
    * When present, these OVERRIDE the synthesized bookOdds() — they're the
@@ -914,22 +915,16 @@ function gen1X2(ctx: MatchContext): EnginePrediction {
   }));
 
   // ── Safer / higher-confidence ML layer ──────────────────────────────────────
-  // 1. Form adjustment — small additional nudge on top of the blended probability.
-  //    The form-model already contributes 30% to the blend, so this is now a
-  //    minor fine-tuning (was the primary signal in the old engine).
+  // 1. Rest-day adjustment — kept as a post-blend nudge because the form-model
+  //    does NOT encode rest-day information. The form signal itself is already
+  //    blended at 30% inside computeResearchBlend, so we do NOT re-apply
+  //    formAdjustment here (that was a double-count bug — form-favored teams
+  //    were systematically over-confident by up to ±0.06).
   let adjustedProb = probBlend;
   if (selection === "1") {
-    adjustedProb += formAdjustment(
-      ctx.homeForm, ctx.awayForm,
-      ctx.homeVenueForm, ctx.awayVenueForm,
-      ctx.restDaysHome, ctx.restDaysAway
-    );
+    adjustedProb += restDayAdjustment(ctx.restDaysHome, ctx.restDaysAway);
   } else if (selection === "2") {
-    adjustedProb -= formAdjustment(
-      ctx.homeForm, ctx.awayForm,
-      ctx.homeVenueForm, ctx.awayVenueForm,
-      ctx.restDaysHome, ctx.restDaysAway
-    );
+    adjustedProb -= restDayAdjustment(ctx.restDaysHome, ctx.restDaysAway);
   }
   // 2. Consensus boost — broad tipster agreement carries real signal.
   adjustedProb += consensusBoost(sources.length);
@@ -947,6 +942,24 @@ function gen1X2(ctx: MatchContext): EnginePrediction {
   if (selection === "1") adjustedProb += injAdj;
   else if (selection === "2") adjustedProb -= injAdj;
   // (Draw selection is unaffected — injuries don't systematically favor draws.)
+  // 5. Line-movement (steam-move) nudge — NEW (gap A2). If the book odds for
+  //    our pick shortened between the opening snapshot and the most recent
+  //    snapshot, the market is moving TOWARD our pick (confirmation signal).
+  //    If it lengthened, the market is moving AWAY (disagreement signal).
+  //    Asymmetric: +0.02 for confirmation, -0.01 for disagreement — a confirmed
+  //    steam move is a stronger signal than a fade (we could be right and the
+  //    market wrong). Requires ≥2 snapshots; skipped on cold start.
+  if (ctx.oddsSnapshots && ctx.oddsSnapshots.length >= 2) {
+    const oddsKey = selection === "1" ? "home" : selection === "2" ? "away" : "draw";
+    const movement = computeLineMovement(ctx.oddsSnapshots, oddsKey);
+    if (movement) {
+      if (movement.movedTowardPick) {
+        adjustedProb += 0.02;
+      } else {
+        adjustedProb -= 0.01;
+      }
+    }
+  }
   const probability = clampProbHigh(adjustedProb);
   const fo = fairOdds(probability);
   const bo = resolveBookOdds(probability, "1x2", selection, ctx.marketOdds, undefined, ctx.bestBookOdds);
@@ -1055,14 +1068,13 @@ function compute1X2Probabilities(ctx: MatchContext): {
     }
   }
 
-  // ── Apply form adjustment (mirrors gen1X2, A3 upgraded) ───────────────────
-  const formAdj = formAdjustment(
-    ctx.homeForm, ctx.awayForm,
-    ctx.homeVenueForm, ctx.awayVenueForm,
-    ctx.restDaysHome, ctx.restDaysAway
-  );
-  pHome = Math.max(0.05, Math.min(0.92, pHome + formAdj));
-  pAway = Math.max(0.05, Math.min(0.92, pAway - formAdj));
+  // ── Apply rest-day adjustment (mirrors gen1X2) ───────────────────────────
+  // Form signal is already blended inside computeResearchBlend at 30% — do NOT
+  // re-apply formAdjustment here (was a double-count bug). Only the rest-day
+  // signal (which is NOT in the form-model) is applied as a post-blend nudge.
+  const restAdj = restDayAdjustment(ctx.restDaysHome, ctx.restDaysAway);
+  pHome = Math.max(0.05, Math.min(0.92, pHome + restAdj));
+  pAway = Math.max(0.05, Math.min(0.92, pAway - restAdj));
   const sumP = pHome + pDraw + pAway;
   if (sumP > 0) { pHome /= sumP; pDraw /= sumP; pAway /= sumP; }
 
@@ -2350,6 +2362,8 @@ export async function generatePredictionsForDate(
       isotonicFits: isotonicFitsMap,
       // ── NEW (gaps B6 + B10): per-market rolling quality map ──────────────
       marketQuality: marketQualityMap,
+      // ── NEW (gap A2): parsed odds-snapshot timeline for steam-move detection
+      oddsSnapshots: parseOddsSnapshots(match.oddsSnapshotsJson),
       // Parse real market odds from oddsJson — these OVERRIDE synthesized
       // bookOdds whenever a market+selection match is available.
       marketOdds: parseMarketOdds(match.oddsJson),
@@ -2554,6 +2568,13 @@ function valueToDrawdownState(v: number): DrawdownState {
  * than overriding the long-term average. Sources with no recent samples
  * (recentSamples = 0) keep their base weight unchanged.
  *
+ * NEW (gap A7): Cold-start exploration bonus. While recentSamples < 20, the
+ * base weight is boosted by up to +30% (linearly decaying to 0 at 20 samples).
+ * This prevents a new source from being starved by an unlucky first batch
+ * (UCB-style exploration). Combined with the Brier/CLV adjustments, a new
+ * source with good recent metrics can contribute meaningfully while its
+ * long-term accuracy signal matures.
+ *
  * Final weight is clamped to [SOURCE_MIN_WEIGHT, SOURCE_MAX_WEIGHT].
  */
 export function reliabilityAdjustedWeight(input: {
@@ -2564,12 +2585,34 @@ export function reliabilityAdjustedWeight(input: {
 }): number {
   const { baseWeight, brier30d, clv30d, recentSamples } = input;
 
-  // No recent data — trust the long-term weight.
-  if (!recentSamples || recentSamples < 5) {
-    return clampWeight(baseWeight);
+  // ── Cold-start exploration bonus (gap A7) ─────────────────────────────────
+  // A brand-new source has recentSamples = 0. Without a bonus, the Brier/CLV
+  // branch below is skipped and the source sits at its base weight (often 0.5
+  // from migration/seed). After the first batch where accuracy could be
+  // anything (often 0 if the first few picks miss), the EMA in feedback.ts
+  // drives the base weight toward 0.5 × old + 0.5 × accuracy — potentially
+  // starving a good source before it accumulates enough samples.
+  //
+  // UCB-style bonus: while recentSamples < 20, boost the weight by up to +30%
+  // (decaying linearly to 0 at 20 samples). This lets a new source contribute
+  // meaningfully while its accuracy signal matures. The bonus is applied to
+  // the BASE weight BEFORE the Brier/CLV adjustments — so a new source with
+  // excellent recent metrics gets BOTH the exploration bonus AND the
+  // reliability boost.
+  const COLD_START_SAMPLES = 20;
+  const COLD_START_MAX_BONUS = 0.30;
+  let effectiveBase = baseWeight;
+  if (typeof recentSamples === "number" && recentSamples < COLD_START_SAMPLES) {
+    const bonus = COLD_START_MAX_BONUS * (1 - recentSamples / COLD_START_SAMPLES);
+    effectiveBase = baseWeight * (1 + bonus);
   }
 
-  let adjusted = baseWeight;
+  // No recent data — trust the (cold-start-boosted) base weight.
+  if (!recentSamples || recentSamples < 5) {
+    return clampWeight(effectiveBase);
+  }
+
+  let adjusted = effectiveBase;
 
   // Brier adjustment: scale relative to a 0.25 (no-skill) baseline.
   // brier = 0.25 → no change; brier = 0.10 → +25% relative boost.
@@ -2606,6 +2649,45 @@ function parsePayload(rp: { payloadJson: string }): RawSourcePrediction {
   }
 }
 void parsePayload; // kept for future use / external callers
+
+/**
+ * Parses Match.oddsSnapshotsJson into a timeline array.
+ *
+ * The oddsSnapshotsJson field is populated by `snapshotOddsForDate()` (clv.ts)
+ * which runs as a mid-day scheduler job. Each snapshot appends a new entry to
+ * the array, capturing the book odds at that point in time. The shape is:
+ *   [{ capturedAt: ISO-string, oddsJson: "{...}" }, ...]
+ *
+ * Returns null if the field is missing, empty, or unparseable. The engine's
+ * line-movement nudge (gap A2) requires ≥2 snapshots — null/empty/1-entry all
+ * gracefully skip the nudge.
+ */
+function parseOddsSnapshots(
+  snapshotsJson: string | null
+): Array<{ capturedAt: string; oddsJson: string }> | null {
+  if (!snapshotsJson) return null;
+  try {
+    const parsed = JSON.parse(snapshotsJson) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    const out: Array<{ capturedAt: string; oddsJson: string }> = [];
+    for (const entry of parsed) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof (entry as { capturedAt?: unknown }).capturedAt === "string" &&
+        typeof (entry as { oddsJson?: unknown }).oddsJson === "string"
+      ) {
+        out.push({
+          capturedAt: (entry as { capturedAt: string }).capturedAt,
+          oddsJson: (entry as { oddsJson: string }).oddsJson,
+        });
+      }
+    }
+    return out.length > 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Parses Match.oddsJson into a market odds lookup object.

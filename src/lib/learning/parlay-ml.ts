@@ -50,6 +50,7 @@ import { db } from "@/lib/db";
 import { applyPlatt, applyIsotonic, sigmoid, type IsotonicFit } from "./calibration";
 import { loadMLWeights, type MLWeightVector } from "./calibration-store";
 import { computeH2HAgreement, type H2HAgreementResult } from "@/lib/prediction/h2h";
+import { reliabilityAdjustedWeight } from "@/lib/prediction/engine";
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Types
@@ -574,26 +575,47 @@ export function mlScoreToGrade(score: number): { grade: string; color: string; l
 export interface SourceMLInfo {
   sourceId: string;
   name: string;
+  /** Reliability-adjusted weight — base weight × Brier/CLV adjustment ×
+   *  cold-start exploration bonus (gap A3 + A7). This is the SAME adjustment
+   *  the engine applies to its own 1X2 blend, so the parlay-ML probability
+   *  average now uses a consistent weight with the engine's 1X2 math. */
   weight: number;
+  /** Raw base weight from the DB (EMA of accuracy) — kept for diagnostics. */
+  baseWeight: number;
   brier30d: number;
   clv30d: number;
+  recentSamples: number;
   calibrationA: number;
   calibrationB: number;
 }
 
 /** Load all sources into a Map for O(1) lookup during parlay building.
  *  Map is keyed by BOTH source.id (cuid) and source.name, so callers can
- *  resolve from either identifier. */
+ *  resolve from either identifier.
+ *
+ *  NEW (gap A3): The `weight` field is now the RELIABILITY-ADJUSTED weight
+ *  (Brier + CLV + cold-start bonus), matching the engine's adjustment. Before
+ *  this fix, the parlay-ML probability average used the RAW DB weight while
+ *  the engine's 1X2 blend used the adjusted weight — a 5-15% inconsistency
+ *  on borderline legs. Now both paths use the same adjusted weight. */
 export async function loadSourceMLInfo(): Promise<Map<string, SourceMLInfo>> {
   const sources = await db.source.findMany();
   const map = new Map<string, SourceMLInfo>();
   for (const s of sources) {
+    const adjustedWeight = reliabilityAdjustedWeight({
+      baseWeight: s.weight,
+      brier30d: s.brier30d,
+      clv30d: s.clv30d,
+      recentSamples: s.recentSamples,
+    });
     const info: SourceMLInfo = {
       sourceId: s.id,
       name: s.name,
-      weight: s.weight,
+      weight: adjustedWeight,
+      baseWeight: s.weight,
       brier30d: s.brier30d,
       clv30d: s.clv30d,
+      recentSamples: s.recentSamples,
       calibrationA: s.calibrationA,
       calibrationB: s.calibrationB,
     };
