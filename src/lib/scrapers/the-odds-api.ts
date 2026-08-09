@@ -26,6 +26,7 @@
 
 import type { ScrapeResult, ScrapedMatchData } from "@/lib/types";
 import { emptyScrapeResult } from "./base";
+import { normalizeTeam, makeExternalId } from "./normalize";
 
 const SOURCE = "the_odds_api";
 const API_BASE = "https://api.the-odds-api.com/v4";
@@ -134,9 +135,18 @@ export async function scrapeTheOddsApi(targetDate?: string): Promise<ScrapeResul
           timeZone: "Europe/Brussels",
         });
 
-        const homeSlug = event.home_team.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30);
-        const awaySlug = event.away_team.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30);
-        const externalId = `${date}:${homeSlug}:${awaySlug}`;
+        // ── DEDUP FIX: use the SAME canonical externalId format as ESPN ──────────
+        // Previously this scraper built its own `${date}:${homeSlug}:${awaySlug}`
+        // with dashes + a 30-char slice, and skipped normalizeTeam(). That
+        // produced a different externalId than ESPN for the same fixture
+        // (e.g. "manchester-city" vs ESPN's "manchestercity"), creating a
+        // DUPLICATE Match row in the DB — which surfaced as a second
+        // prediction card on the dashboard (without H2H, since only ESPN
+        // extracts H2H). Using normalizeTeam() + makeExternalId() guarantees
+        // all sources produce identical externalIds for the same match.
+        const homeNorm = normalizeTeam(event.home_team);
+        const awayNorm = normalizeTeam(event.away_team);
+        const externalId = makeExternalId(date, homeNorm, awayNorm);
 
         // Aggregate best odds across books
         let bestHome = 0, bestDraw = 0, bestAway = 0;
@@ -188,8 +198,10 @@ export async function scrapeTheOddsApi(targetDate?: string): Promise<ScrapeResul
             kickoffBrussels,
             leagueName: sportTitle,
             country,
-            homeTeam: event.home_team,
-            awayTeam: event.away_team,
+            // Store normalized team names so the dashboard shows consistent
+            // "Manchester City" instead of source-specific variants.
+            homeTeam: homeNorm,
+            awayTeam: awayNorm,
           },
           prediction: {
             "1x2": pick1X2,

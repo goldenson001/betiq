@@ -24,6 +24,7 @@ import { scrapeFlashScore } from "./flashscore";
 // D2: Reliable API-based sources (no HTML scraping, no Cloudflare blocks)
 import { scrapeFootballData } from "./football-data";
 import { scrapeTheOddsApi } from "./the-odds-api";
+import { dedupeMatches, type DedupeResult } from "./dedupe";
 
 interface SourceDef {
   name: string;
@@ -190,6 +191,7 @@ export async function runAllScrapers(
   matchesStored: number;
   predictionsStored: number;
   results: ScrapeResult[];
+  dedupe?: DedupeResult;
 }> {
   await ensureSources();
   const startedAt = new Date();
@@ -395,12 +397,27 @@ export async function runAllScrapers(
     }
   }
 
+  // ─── Phase 3: dedupe matches ────────────────────────────────────────────────
+  // All sources now use the same canonical externalId format (normalizeTeam +
+  // makeExternalId), so NEW scrapes won't create duplicates. But EXISTING
+  // duplicate rows (from before the fix, or from any future source-name drift)
+  // must be merged so the dashboard shows ONE card per fixture. This is
+  // idempotent — a fast no-op when there are no duplicates.
+  let dedupe: DedupeResult | undefined;
+  try {
+    dedupe = await dedupeMatches();
+  } catch (err) {
+    // Dedupe failure must NOT fail the whole pipeline — log and continue.
+    console.error("[dedupe] failed:", err);
+  }
+
   return {
     startedAt,
     finishedAt: new Date(),
     matchesStored,
     predictionsStored,
     results: scrapeResults,
+    dedupe,
   };
 }
 

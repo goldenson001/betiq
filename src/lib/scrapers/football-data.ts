@@ -27,6 +27,7 @@
 
 import type { ScrapeResult, ScrapedMatchData } from "@/lib/types";
 import { emptyScrapeResult } from "./base";
+import { normalizeTeam, makeExternalId } from "./normalize";
 
 const SOURCE = "football_data";
 const API_BASE = "https://api.football-data.org/v4";
@@ -115,10 +116,18 @@ export async function scrapeFootballData(targetDate?: string): Promise<ScrapeRes
           timeZone: "Europe/Brussels",
         });
 
-        // Build externalId compatible with ESPN's format: "date:home:away"
-        const homeSlug = m.homeTeam.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30);
-        const awaySlug = m.awayTeam.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30);
-        const externalId = `${date}:${homeSlug}:${awaySlug}`;
+        // ── DEDUP FIX: use the SAME canonical externalId format as ESPN ──────────
+        // Previously this scraper built its own `${date}:${homeSlug}:${awaySlug}`
+        // with dashes + a 30-char slice, and skipped normalizeTeam(). That
+        // produced a different externalId than ESPN for the same fixture
+        // (e.g. "manchester-city-fc" vs ESPN's "manchestercity"), creating a
+        // DUPLICATE Match row in the DB — which surfaced as a second
+        // prediction card on the dashboard (without H2H, since only ESPN
+        // extracts H2H). Using normalizeTeam() + makeExternalId() guarantees
+        // all sources produce identical externalIds for the same match.
+        const homeNorm = normalizeTeam(m.homeTeam.name);
+        const awayNorm = normalizeTeam(m.awayTeam.name);
+        const externalId = makeExternalId(date, homeNorm, awayNorm);
 
         // Derive 1X2 pick from odds if available (paid tier), else from score
         let pick1X2: "1" | "X" | "2" | undefined;
@@ -161,8 +170,10 @@ export async function scrapeFootballData(targetDate?: string): Promise<ScrapeRes
             kickoffBrussels,
             leagueName: comp.name,
             country: comp.country,
-            homeTeam: m.homeTeam.name,
-            awayTeam: m.awayTeam.name,
+            // Store normalized team names so the dashboard shows consistent
+            // "Manchester City" instead of "Manchester City FC".
+            homeTeam: homeNorm,
+            awayTeam: awayNorm,
           },
           prediction: {
             "1x2": pick1X2,
