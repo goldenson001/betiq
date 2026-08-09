@@ -2,7 +2,7 @@
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { TrendingUp, Shield, Flame, Trophy, Sparkles, Target, Check, X, Clock, Brain } from "lucide-react";
+import { TrendingUp, Shield, Flame, Trophy, Sparkles, Target, Check, X, Clock, Brain, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatKelly } from "@/lib/dashboard/format";
 
@@ -131,6 +131,26 @@ function h2hScoreToBadge(score: number): { label: string; color: string; symbol:
   return { label: "H2H ✗", color: "rose", symbol: "✗" };
 }
 
+/**
+ * Format a market slug (e.g. "win_btts", "double_chance", "ou25") into a
+ * human-readable label for display. Most markets use a simple underscore-to-
+ * space replacement, but a few have special-case labels that are clearer to
+ * a betting audience.
+ */
+function formatMarketLabel(market: string): string {
+  const SPECIAL: Record<string, string> = {
+    win_btts: "BTTS+Win",
+    bet_builder: "Bet Builder",
+    double_chance: "Double Chance",
+    dnb: "Draw No Bet",
+    asian_handicap: "Asian Handicap",
+    correct_score: "Correct Score",
+    htft: "HT/FT",
+  };
+  if (SPECIAL[market]) return SPECIAL[market];
+  return market.replace(/_/g, " ");
+}
+
 const TYPE_META: Record<
   string,
   { label: string; icon: typeof Trophy; color: string; border: string; blurb: string }
@@ -160,6 +180,17 @@ const TYPE_META: Record<
     color: "text-blue-500",
     border: "border-l-blue-500",
     blurb: "3 legs · each ≥ 72% prob · ML ≥ 0.72 · H2H ≥ 0.55 · combined odds ≈ 3.5–5.5",
+  },
+  // ── v3.1 BTTS+Win value parlay (user request: "valuable btts+win with high
+  // chance of winning"). Mixed 2-leg parlay: 1 BTTS+Win leg (high-odds value)
+  // + 1 safe 1X2/DC/DNB anchor leg (high-probability lock). Delivers high
+  // combined odds (~4-9) with a meaningful win probability (~20-25%). ────────
+  btts_win_value: {
+    label: "BTTS+Win Value",
+    icon: Zap,
+    color: "text-amber-500",
+    border: "border-l-amber-500",
+    blurb: "1 BTTS+Win leg (≥ 25% prob · ML ≥ 0.60 · odds ≥ 3.0) + 1 safe anchor (≥ 70% prob · ML ≥ 0.75) · combined odds ≈ 4–9",
   },
   // ── LEGACY TIERS (kept for back-compat with old DB rows) ───────────────────
   safest: {
@@ -248,6 +279,8 @@ const TYPE_ORDER = [
   "safe_double",
   "value_double",
   "safe_treble",
+  // v3.1 BTTS+Win value parlay (mixed: 1 high-odds BTTS+Win leg + 1 safe anchor)
+  "btts_win_value",
   // Legacy tiers (for back-compat with old DB rows)
   "safest",
   "medium_risk",
@@ -429,7 +462,7 @@ export function ParlayCard({ parlay }: { parlay: ParlayView }) {
               <div className="flex-1 min-w-0">
                 <div className="font-medium truncate">{leg.matchLabel}</div>
                 <div className="text-xs text-muted-foreground truncate flex items-center gap-1.5">
-                  <span className="uppercase tracking-wide">{leg.market.replace(/_/g, " ")}:</span>
+                  <span className="uppercase tracking-wide">{formatMarketLabel(leg.market)}:</span>
                   <span className="font-medium">{leg.selection}</span>
                   {/* Per-leg ML reliability grade */}
                   {legGrade && (

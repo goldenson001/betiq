@@ -187,8 +187,9 @@ export function ParlayHistorySummary() {
         <div className="text-[10px] text-muted-foreground italic pt-1 flex items-center gap-1">
           <Trophy className="h-3 w-3 shrink-0" />
           <span>
-            v3 strategy: 3 focused tiers (Safe Double, Value Double, Safe Treble) with
-            aggressive probability haircut + A+ grade match overlap. Lottery tiers retired.
+            v3.1 strategy: 4 focused tiers (Safe Double, Value Double, Safe Treble, BTTS+Win Value)
+            with aggressive probability haircut + A+ grade match overlap. Lottery tiers retired.
+            BTTS+Win Value = 1 high-odds BTTS+Win leg + 1 safe anchor for capital-safe upside.
           </span>
         </div>
       </CardContent>

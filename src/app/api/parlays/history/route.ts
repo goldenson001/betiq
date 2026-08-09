@@ -44,6 +44,8 @@ const TIER_LABELS: Record<string, string> = {
   safe_double: "Safe Double",
   value_double: "Value Double",
   safe_treble: "Safe Treble",
+  // v3.1 BTTS+Win value parlay
+  btts_win_value: "BTTS+Win Value",
   // Legacy tiers (still in DB from previous builds)
   safest: "Safest (legacy)",
   medium_risk: "Medium Risk (legacy)",
@@ -63,6 +65,7 @@ const TIER_ORDER = [
   "safe_double",
   "value_double",
   "safe_treble",
+  "btts_win_value",
   "safest",
   "medium_risk",
   "high_risk",

@@ -434,6 +434,162 @@ function buildTargetOddsParlayML(
   return evaluateParlayWithML(legs, finalML);
 }
 
+// ──────────────────────────────────────────────────────────────────────────────
+// v3.1 BTTS+Win value parlay (user request: "valueable btts+win to the parlays
+// too with a high chance of winning")
+// ──────────────────────────────────────────────────────────────────────────────
+//
+// BTTS+Win ("Team to win AND both teams to score") is one of the highest-value
+// derivative markets in soccer betting:
+//
+//   • Typical odds per leg: 3.0–6.0 (vs 1.50–2.50 for the equivalent 1X2 pick)
+//   • Typical probability per leg: 0.22–0.35 (vs 0.55–0.70 for 1X2)
+//   • It pays roughly 2-3× the 1X2 odds for ~1/3 the win probability — POSITIVE
+//     expected value when the model has genuine edge on the BTTS leg.
+//
+// The engine already produces a `win_btts` market prediction per match (see
+// genWinBtts in src/lib/prediction/engine.ts) — selection is "Home Team win +
+// BTTS" or "Away Team win + BTTS", probability is P(team win × BTTS × 0.90
+// correlation factor), bookOdds are real bookmaker odds when available.
+//
+// The challenge with pure BTTS+Win DOUBLES (2 BTTS+Win legs) is variance:
+//   0.28 × 0.28 = 0.078 theoretical win rate. Even at average odds 4.5 × 4.5
+//   = 20.25, EV = 20.25 × 0.078 = 1.58 — looks great, but a 92% loss rate is
+//   brutal on capital and the Bayesian learning loop takes ~50 settled samples
+//   to calibrate (i.e. 2+ months of daily data before stakes can be trusted).
+//
+// STRATEGY: MIXED 2-leg parlay — 1 BTTS+Win leg (the value) + 1 SAFE 1X2 /
+// double_chance / DNB leg (the lock). The safe leg acts as a probability
+// anchor that boosts realized win rate from ~8% to ~20-25%, while the BTTS+Win
+// leg delivers the high combined odds (target ~4-9). This gives the user
+// "valuable BTTS+Win" with "high chance of winning" — exactly what they asked
+// for.
+//
+// Selection criteria (tightened to ensure positive EV after the 0.92 prob
+// haircut applied in evaluateParlayWithML):
+//
+//   BTTS+Win leg:
+//     • market = "win_btts"
+//     • probability ≥ 0.25               (model has real signal, not a longshot)
+//     • ML reliability ≥ 0.60            (legit sources + consensus + market CLV)
+//     • H2H agreement ≥ 0.45             (history doesn't contradict the pick)
+//     • bookOdds ≥ 3.0                   (decent value — not a 2.5 chalk)
+//
+//   Safe anchor leg:
+//     • market ∈ {1x2, double_chance, dnb}   (low-variance markets)
+//     • probability ≥ 0.70               (real favorite, not a coin-flip)
+//     • ML reliability ≥ 0.75            (A-grade reliability)
+//     • H2H agreement ≥ 0.55             (history mildly endorses)
+//     • bookOdds ≥ 1.30                  (avoids 1.05 chalk that adds no value)
+//
+//   Combined parlay:
+//     • minCombinedProb ≥ 0.18           (theoretical ≥ 0.25 × 0.70 = 0.175)
+//     • target combined odds ∈ [4.0, 9.0] (high-value band)
+//     • EV > 0 after ML + haircut adjustments
+//
+// IMPORTANT: This tier is MUTUALLY EXCLUSIVE with the other v3 tiers at the
+// MATCH level — same no-overlap / appearance-cap rules apply. The BTTS+Win
+// leg's match and the safe leg's match both count toward their respective
+// appearance caps.
+function buildBttsWinValueParlay(
+  allLegs: ParlayLeg[],
+  legMLMap: Map<string, LegMLScore>,
+  usedMatchIds: Set<string>
+): ParlayCandidate {
+  const SAFE_MARKETS = new Set(["1x2", "double_chance", "dnb"]);
+
+  // ── Step 1: filter BTTS+Win legs meeting value criteria ──────────────────
+  const bttsWinLegs = allLegs
+    .filter((l) => l.market === "win_btts")
+    .filter((l) => !usedMatchIds.has(l.matchId))
+    .filter((l) => l.probability >= 0.25)
+    .filter((l) => l.odds >= 3.0)
+    .filter((l) => {
+      const ml = legMLMap.get(l.predictionId);
+      if (!ml) return false; // require ML score — no cold-start BTTS+Win legs
+      if (ml.reliability < 0.60) return false;
+      if (ml.h2hBreakdown && ml.h2hBreakdown.score < 0.45) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      // Rank by ML reliability desc — pick the most-trusted BTTS+Win leg first.
+      // Tiebreak: bookOdds desc (more value), then prob × confidence desc.
+      const mlA = legMLMap.get(a.predictionId)?.reliability ?? 0;
+      const mlB = legMLMap.get(b.predictionId)?.reliability ?? 0;
+      if (Math.abs(mlB - mlA) > 0.001) return mlB - mlA;
+      if (Math.abs(b.odds - a.odds) > 0.05) return b.odds - a.odds;
+      return b.probability * b.confidence - a.probability * a.confidence;
+    });
+
+  if (bttsWinLegs.length === 0) return evaluateParlay([]);
+
+  // ── Step 2: filter safe anchor legs meeting lock criteria ────────────────
+  const safeLegs = allLegs
+    .filter((l) => SAFE_MARKETS.has(l.market))
+    .filter((l) => !usedMatchIds.has(l.matchId))
+    .filter((l) => l.probability >= 0.70)
+    .filter((l) => l.odds >= 1.30)
+    .filter((l) => {
+      const ml = legMLMap.get(l.predictionId);
+      if (!ml) return false;
+      if (ml.reliability < 0.75) return false;
+      if (ml.h2hBreakdown && ml.h2hBreakdown.score < 0.55) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      // Rank safe legs by ML reliability desc — we want the SAFEST anchor.
+      // Tiebreak: probability desc (higher prob = better lock).
+      const mlA = legMLMap.get(a.predictionId)?.reliability ?? 0;
+      const mlB = legMLMap.get(b.predictionId)?.reliability ?? 0;
+      if (Math.abs(mlB - mlA) > 0.001) return mlB - mlA;
+      return b.probability - a.probability;
+    });
+
+  if (safeLegs.length === 0) return evaluateParlay([]);
+
+  // ── Step 3: find the best (BTTS+Win, Safe) pairing by EV within target band
+  // We test the top-N BTTS+Win legs × top-N safe legs and pick the pairing
+  // with the highest expected value that lands in the target combined-odds
+  // band. Capping at top-N keeps this O(N²) bounded (N ≤ 5 → ≤ 25 trials).
+  const TOP_N_BTTS = Math.min(5, bttsWinLegs.length);
+  const TOP_N_SAFE = Math.min(5, safeLegs.length);
+  const TARGET_ODDS_MIN = 4.0;
+  const TARGET_ODDS_MAX = 9.0;
+  const MIN_COMBINED_PROB = 0.18;
+
+  let best: ParlayCandidate | null = null;
+
+  for (let i = 0; i < TOP_N_BTTS; i++) {
+    const bttsLeg = bttsWinLegs[i];
+    const bttsML = legMLMap.get(bttsLeg.predictionId);
+    if (!bttsML) continue;
+
+    for (let j = 0; j < TOP_N_SAFE; j++) {
+      const safeLeg = safeLegs[j];
+      if (safeLeg.matchId === bttsLeg.matchId) continue; // no same-match pairing
+      const safeML = legMLMap.get(safeLeg.predictionId);
+      if (!safeML) continue;
+
+      const trialLegs = [bttsLeg, safeLeg];
+      const trial = evaluateParlayWithML(trialLegs, [bttsML, safeML]);
+
+      // Hard filter: combined odds must land in target band
+      if (trial.combinedOdds < TARGET_ODDS_MIN) continue;
+      if (trial.combinedOdds > TARGET_ODDS_MAX) continue;
+      // Hard filter: combined probability must clear minimum
+      if (trial.combinedProbability < MIN_COMBINED_PROB) continue;
+      // Hard filter: must be positive EV (after ML + 0.92 haircut)
+      if (trial.expectedValue <= 0) continue;
+
+      if (!best || trial.expectedValue > best.expectedValue) {
+        best = trial;
+      }
+    }
+  }
+
+  return best ?? evaluateParlay([]);
+}
+
 /**
  * Mega-odds builder — targets combined odds >= 20/1 by stacking lower-probability
  * legs. Uses a 3-tier fallback so we ALWAYS produce a Mega Odds card when any
@@ -629,6 +785,9 @@ export async function buildAndPersistParlays(
   odds3B: ParlayCandidate | null;
   odds5A: ParlayCandidate | null;
   odds5B: ParlayCandidate | null;
+  /** v3.1 BTTS+Win value parlay — 1 BTTS+Win leg + 1 safe anchor leg.
+   *  Null when no qualifying BTTS+Win leg exists for the day. */
+  bttsWinValue: ParlayCandidate | null;
   skipped?: boolean;
 }> {
   const force = options?.force === true;
@@ -661,6 +820,7 @@ export async function buildAndPersistParlays(
         odds3B: null,
         odds5A: null,
         odds5B: null,
+        bttsWinValue: null,
         skipped: true,
       };
     }
@@ -754,6 +914,7 @@ export async function buildAndPersistParlays(
     return {
       safest: null, mediumRisk: null, highRisk: null, megaOdds: null,
       odds3A: null, odds3B: null, odds5A: null, odds5B: null,
+      bttsWinValue: null,
     };
   }
 
@@ -984,6 +1145,29 @@ export async function buildAndPersistParlays(
   );
   for (const leg of highRisk.legs) markMatchUsed(leg.matchId);
 
+  // ── TIER 4 (v3.1): btts_win_value ───────────────────────────────────────
+  // User request: "valueable btts+win to the parlays too with a high chance
+  // of winning". This is a MIXED 2-leg parlay: 1 BTTS+Win leg (high-odds
+  // value, prob ≥0.25, odds ≥3.0) + 1 safe anchor leg (1X2/DC/DNB, prob ≥0.70,
+  // ML ≥0.75). Target combined odds ~4-9, target combined prob ~0.20+.
+  //
+  // The BTTS+Win leg delivers the high odds the user wants; the safe anchor
+  // leg boosts win probability from ~8% (pure BTTS+Win double) to ~20-25%
+  // (mixed). This is the only v3.1 tier that uses win_btts market legs —
+  // every other tier EXCLUDES win_btts (see EXCLUDED set in builders above).
+  //
+  // Build order: AFTER safe_treble so the safe anchor legs have already been
+  // claimed by safer tiers if they were A-grade. We can still find a safe
+  // anchor in the remaining pool because we only need 1 (and the daily slate
+  // typically has 8-15 matches). If no qualifying BTTS+Win leg exists, this
+  // tier is empty by design — better no BTTS+Win parlay than a forced one.
+  let bttsWinValue = buildBttsWinValueParlay(
+    allLegs.filter((l) => canUseMatch(l.matchId)),
+    legMLMap,
+    usedMatchIds
+  );
+  for (const leg of bttsWinValue.legs) markMatchUsed(leg.matchId);
+
   // ── RETIRED TIERS (kept as empty placeholders for return-value compat) ──
   // mega_odds, odds_3_a/b, odds_5_a/b are no longer built. They were
   // negative-EV lottery tiers per the user's review of historical performance.
@@ -998,12 +1182,13 @@ export async function buildAndPersistParlays(
 
   // ── v3 RULE #1 (USER MANDATE): NEVER repeat the same match across parlays
   // UNLESS the match is A+ grade (ML ≥0.85). The build order above
-  // (safe_double → value_double → safe_treble) already pre-filters `allLegs`
-  // to exclude matches that have hit their appearance cap. But we add a HARD
-  // defensive verification here that scans all 3 final parlays and removes
-  // any OVER-CAP duplicate matchIds from LOWER-priority parlays.
+  // (safe_double → value_double → safe_treble → btts_win_value) already
+  // pre-filters `allLegs` to exclude matches that have hit their appearance
+  // cap. But we add a HARD defensive verification here that scans all 4 final
+  // parlays and removes any OVER-CAP duplicate matchIds from LOWER-priority
+  // parlays.
   //
-  // Priority = build order: safe_double > value_double > safe_treble.
+  // Priority = build order: safe_double > value_double > safe_treble > btts_win_value.
   // If safe_double used match X (count=1) and value_double also wants match X
   // and X is elite-grade (max 2), value_double can have it. If X is not
   // elite, value_double's leg on X is dropped and the parlay is re-evaluated.
@@ -1011,6 +1196,7 @@ export async function buildAndPersistParlays(
     { key: "safe_double", candidate: safest },
     { key: "value_double", candidate: mediumRisk },
     { key: "safe_treble", candidate: highRisk },
+    { key: "btts_win_value", candidate: bttsWinValue },
     // Retired tiers are not in the dedup pass — they're empty by construction.
   ] as const;
 
@@ -1025,6 +1211,7 @@ export async function buildAndPersistParlays(
     odds3B,
     odds5A,
     odds5B,
+    bttsWinValue,
   };
 
   for (const { key, candidate } of parlayPriority) {
@@ -1079,6 +1266,7 @@ export async function buildAndPersistParlays(
   safest = results.safest ?? safest;
   mediumRisk = results.mediumRisk ?? mediumRisk;
   highRisk = results.highRisk ?? highRisk;
+  bttsWinValue = results.bttsWinValue ?? bttsWinValue;
   // Retired tiers stay as empty RETIRED placeholders — no reassignment needed.
   megaOdds = RETIRED;
   odds3A = RETIRED;
@@ -1133,6 +1321,11 @@ export async function buildAndPersistParlays(
   const safeBK = computeBayesianKelly(safest, "safe_double", "safest");
   const mediumBK = computeBayesianKelly(mediumRisk, "value_double", "odds_3_a");
   const highBK = computeBayesianKelly(highRisk, "safe_treble", "medium_risk");
+  // v3.1 BTTS+Win value parlay. No legacy tier name — this is a new market
+  // combination. Cold-start (0 samples) → uses the math probability unchanged.
+  // After ~10-20 settled samples the Bayesian prior will start shaping stakes
+  // based on the actual realized win rate of this mixed-tier strategy.
+  const bttsWinBK = computeBayesianKelly(bttsWinValue, "btts_win_value");
   // Retired tiers — not persisted, but kept for return-value shape compatibility.
   const megaBK = computeBayesianKelly(megaOdds, "mega_odds");
   const odds3ABK = computeBayesianKelly(odds3A, "odds_3_a");
@@ -1151,6 +1344,8 @@ export async function buildAndPersistParlays(
     { type: "safe_double", cand: safest, k: safeBK.kelly, adjustedProb: safeBK.adjustedProb, sampleCount: safeBK.sampleCount },
     { type: "value_double", cand: mediumRisk, k: mediumBK.kelly, adjustedProb: mediumBK.adjustedProb, sampleCount: mediumBK.sampleCount },
     { type: "safe_treble", cand: highRisk, k: highBK.kelly, adjustedProb: highBK.adjustedProb, sampleCount: highBK.sampleCount },
+    // v3.1 BTTS+Win value parlay (mixed: 1 BTTS+Win + 1 safe anchor)
+    { type: "btts_win_value", cand: bttsWinValue, k: bttsWinBK.kelly, adjustedProb: bttsWinBK.adjustedProb, sampleCount: bttsWinBK.sampleCount },
     // Retired tiers — empty by construction; the persistence loop skips
     // tiers with 0 legs, so these never write a row to the DB. Kept in the
     // array for return-value shape compatibility with the function signature.
@@ -1306,5 +1501,5 @@ export async function buildAndPersistParlays(
     console.error(`[audit] recordStakeRecommendations failed for ${dateStr}`, err);
   }
 
-  return { safest, mediumRisk, highRisk, megaOdds, odds3A, odds3B, odds5A, odds5B };
+  return { safest, mediumRisk, highRisk, megaOdds, odds3A, odds3B, odds5A, odds5B, bttsWinValue };
 }
