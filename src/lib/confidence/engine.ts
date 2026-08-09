@@ -51,11 +51,13 @@ import {
   bayesianCombinedProb,
   loadAllParlayTierStats,
   loadSourceMLInfo,
+  getMLWeights,
   type LegInput,
   type LegMLScore,
   type ParlayTierStatsRow,
   type SourceMLInfo,
 } from "@/lib/learning/parlay-ml";
+import { loadIsotonicFits, loadRecentRoi } from "@/lib/learning/calibration-store";
 import { loadMarketLeagueClvMap } from "@/lib/learning/feedback";
 import { writePickAudit } from "@/lib/audit/pick-audit";
 import { recordStakeRecommendations, type StakeRecommendation } from "@/lib/audit/stake-ledger";
@@ -932,6 +934,29 @@ export async function buildAndPersistParlays(
   const tierStatsMap = await loadAllParlayTierStats();
   const marketClvMap = await loadMarketLeagueClvMap();
 
+  // ── NEW (gap B1): Load per-source isotonic regression fits ────────────────
+  // Passed into computeLegMLScore so per-source probabilities are calibrated
+  // with isotonic when available (n ≥ 30), falling back to Platt.
+  const isotonicFitsMap = await loadIsotonicFits();
+  // ── NEW (gap B8): Warm up the auto-tuned ML weight cache ──────────────────
+  // Triggers a DB read of ModelState.ml_weights_v1 the first time. Subsequent
+  // calls return the cached vector. The backtest harness invalidates the
+  // cache after each tuning pass via persistMLWeights().
+  await getMLWeights();
+  // ── NEW (gap B6 ext): Load 7-day rolling ROI for Kelly throttle ───────────
+  // When recent ROI is negative, parlay Kelly stakes are multiplied down to
+  // protect capital while the model recalibrates. Independent of per-tier
+  // Bayesian shrinkage (which tracks lifetime stats).
+  const recentRoi = await loadRecentRoi(7);
+  let roiThrottleMultiplier = 1.0;
+  if (recentRoi.samples >= 3) {
+    if (recentRoi.avgRoi <= ENGINE_CONFIG.ROI_7D_HALT_PCT) {
+      roiThrottleMultiplier = ENGINE_CONFIG.ROI_7D_HALTED_FACTOR;
+    } else if (recentRoi.avgRoi <= ENGINE_CONFIG.ROI_7D_DEGRADE_PCT) {
+      roiThrottleMultiplier = ENGINE_CONFIG.ROI_7D_DEGRADED_FACTOR;
+    }
+  }
+
   // Enrich the leg source info with real source weights/Brier/CLV/Platt.
   for (const [, info] of legSourceInfoMap.entries()) {
     for (const s of info.sources) {
@@ -983,7 +1008,7 @@ export async function buildAndPersistParlays(
       // ── B8: Past H2H JSON for ML reliability scoring ──────────────────
       h2hJson: info.h2hJson,
     };
-    const mlScore = computeLegMLScore(legInput, tierWinRate, tierSampleCount);
+    const mlScore = computeLegMLScore(legInput, tierWinRate, tierSampleCount, isotonicFitsMap);
     legMLMap.set(leg.predictionId, mlScore);
   }
 
@@ -1390,6 +1415,12 @@ export async function buildAndPersistParlays(
       `multiplier=${effectiveStakeMultiplier.toFixed(2)} — ${combinedRisk.reason}`
     );
   }
+  if (roiThrottleMultiplier < 1.0) {
+    console.warn(
+      `[parlays] 7d ROI throttle active for ${dateStr}: multiplier=${roiThrottleMultiplier.toFixed(2)} ` +
+      `(avgRoi=${(recentRoi.avgRoi * 100).toFixed(1)}%, samples=${recentRoi.samples})`
+    );
+  }
 
   // Build the list of stake recommendations as we persist each parlay — we
   // batch-write them to the StakeLedger after the parlay loop completes.
@@ -1424,13 +1455,14 @@ export async function buildAndPersistParlays(
       : null;
 
     // ── Apply combined risk multiplier to the Kelly stake before persistence ──
-    // The effective multiplier is the product of three risk gates:
+    // The effective multiplier is the product of FOUR risk gates:
     //   - B2 drawdown breaker (rolling 7-day performance)
     //   - B5 daily-loss breaker (today's realized losses)
     //   - B6 data-quality gate (scraper success + match coverage + freshness)
+    //   - NEW: 7-day rolling ROI throttle (short-term regime protection)
     // Most conservative wins — if any gate is halted, stake = 0.
     const rawStake = tier.k.recommendedStake;
-    const adjustedStake = rawStake * effectiveStakeMultiplier;
+    const adjustedStake = rawStake * effectiveStakeMultiplier * roiThrottleMultiplier;
 
     const created = await db.parlay.create({
       data: {

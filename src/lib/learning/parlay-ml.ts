@@ -47,7 +47,8 @@
  */
 
 import { db } from "@/lib/db";
-import { applyPlatt, sigmoid } from "./calibration";
+import { applyPlatt, applyIsotonic, sigmoid, type IsotonicFit } from "./calibration";
+import { loadMLWeights, type MLWeightVector } from "./calibration-store";
 import { computeH2HAgreement, type H2HAgreementResult } from "@/lib/prediction/h2h";
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -145,6 +146,11 @@ export interface ParlayTierStatsRow {
 //
 // These weights are STARTING VALUES. Use `scripts/backtest-weights.ts` to
 // grid-search against historical settled matches and re-calibrate.
+// NEW (gap B8): these are STARTING VALUES — `getMLWeights()` reads the
+// auto-tuned vector from ModelState (key: ml_weights_v1) which is updated
+// by the backtest harness via an EMA update. When no tuned vector exists
+// (cold start) or auto-tuning is disabled (ML_WEIGHT_EMA=0), these
+// defaults are used.
 export const ML_WEIGHTS = {
   prob: 0.25,            // Calibrated probability — 2nd-largest signal
   sourceCohesion: 0.13,  // Collapsed consensus × lowDisagreement
@@ -153,6 +159,65 @@ export const ML_WEIGHTS = {
   tierHistory: 0.05,     // Win rate of similar parlays historically
   h2h: 0.37,             // Past H2H agreement — DOMINANT safety signal
 } as const;
+
+/**
+ * In-memory cache of the auto-tuned ML weight vector.
+ * Loaded once per process; the backtest harness invalidates via persistMLWeights.
+ */
+let tunedWeightsCache: MLWeightVector | null | undefined = undefined;
+
+/**
+ * Get the active ML weight vector. Returns the auto-tuned vector when
+ * available; falls back to the hardcoded ML_WEIGHTS defaults otherwise.
+ *
+ * Async because the first call hits the DB. Subsequent calls return the
+ * cached value (until `persistMLWeights` invalidates the cache).
+ */
+export async function getMLWeights(): Promise<MLWeightVector> {
+  if (tunedWeightsCache !== undefined) return tunedWeightsCache ?? ML_WEIGHTS;
+  tunedWeightsCache = await loadMLWeights();
+  return tunedWeightsCache ?? ML_WEIGHTS;
+}
+
+/**
+ * Synchronous accessor for the cached weight vector. Returns the hardcoded
+ * defaults when the cache hasn't been populated yet. Used inside hot loops
+ * (e.g. computeLegMLScore) to avoid awaiting on every leg.
+ */
+export function getMLWeightsCached(): MLWeightVector {
+  return tunedWeightsCache ?? ML_WEIGHTS;
+}
+
+/**
+ * Invalidate the in-memory weight cache. Called by the backtest harness
+ * after persisting a new tuned vector so the next parlay build picks it up.
+ */
+export function invalidateMLWeightsCache(): void {
+  tunedWeightsCache = undefined;
+}
+
+/**
+ * Helper: apply the BEST available calibration for a source's raw prob.
+ * Prefers isotonic when a fit with n ≥ 30 is provided; falls back to Platt.
+ *
+ * Same logic as the engine's `calibratedProb` — duplicated here to avoid a
+ * cross-module import cycle (engine.ts imports parlay-ml.ts for tier stats).
+ */
+function calibrateSourceProb(
+  rawProb: number,
+  calibrationA: number,
+  calibrationB: number,
+  isotonicFit: IsotonicFit | null | undefined
+): number {
+  if (isotonicFit && isotonicFit.points.length >= 2 && isotonicFit.n >= 30) {
+    try {
+      return applyIsotonic(rawProb, isotonicFit);
+    } catch {
+      // malformed fit — fall through to Platt
+    }
+  }
+  return applyPlatt(rawProb, calibrationA, calibrationB);
+}
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Per-leg ML scoring
@@ -177,15 +242,25 @@ export const ML_WEIGHTS = {
 export function computeLegMLScore(
   leg: LegInput,
   tierHistoryWinRate: number,
-  tierSampleCount: number
+  tierSampleCount: number,
+  /** NEW (gap B1): optional per-source isotonic regression fits. When a fit
+   *  exists for a source (and has n ≥ 30), it's preferred over Platt scaling.
+   *  Falls back to Platt when absent. */
+  isotonicFits?: Map<string, IsotonicFit> | null
 ): LegMLScore {
-  // ── Component 1: Platt-calibrated probability ──────────────────────────
-  // Weighted average of per-source Platt-calibrated probabilities, then
-  // re-normalized to [0, 1].
+  // ── Active weight vector (auto-tuned when available) ───────────────────
+  // NEW (gap B8): reads from the in-memory cache populated by `getMLWeights()`.
+  // Returns the hardcoded ML_WEIGHTS defaults when no tuned vector exists.
+  const W = getMLWeightsCached();
+
+  // ── Component 1: Calibrated probability ─────────────────────────────────
+  // Weighted average of per-source calibrated probabilities (isotonic when
+  // available, Platt otherwise), then re-normalized to [0, 1].
   let weightedProb = 0;
   let weightSum = 0;
   for (const s of leg.sources) {
-    const calibrated = applyPlatt(s.rawProb, s.calibrationA, s.calibrationB);
+    const isoFit = isotonicFits?.get(s.sourceId);
+    const calibrated = calibrateSourceProb(s.rawProb, s.calibrationA, s.calibrationB, isoFit ?? null);
     weightedProb += s.weight * calibrated;
     weightSum += s.weight;
   }
@@ -286,12 +361,12 @@ export function computeLegMLScore(
   };
 
   const reliability = Math.max(0, Math.min(1,
-    ML_WEIGHTS.prob * components.prob +
-    ML_WEIGHTS.sourceCohesion * components.sourceCohesion +
-    ML_WEIGHTS.marketClv * components.marketClv +
-    ML_WEIGHTS.sourceQuality * components.sourceQuality +
-    ML_WEIGHTS.tierHistory * components.tierHistory +
-    ML_WEIGHTS.h2h * components.h2h
+    W.prob * components.prob +
+    W.sourceCohesion * components.sourceCohesion +
+    W.marketClv * components.marketClv +
+    W.sourceQuality * components.sourceQuality +
+    W.tierHistory * components.tierHistory +
+    W.h2h * components.h2h
   ));
 
   // ── ML-adjusted probability ─────────────────────────────────────────────

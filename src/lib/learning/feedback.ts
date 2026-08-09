@@ -12,10 +12,14 @@
  */
 
 import { db } from "@/lib/db";
-import { fitPlatt, brierScore, type PlattParams } from "./calibration";
+import { fitPlatt, fitIsotonic, brierScore, type PlattParams, type IsotonicFit } from "./calibration";
 import { kelly as kellyStake } from "./kelly";
 import { computeClvForDate } from "./clv";
 import { updateEloRatingsForDate } from "./elo";
+import {
+  persistIsotonicFits,
+  invalidateMarketQualityCache,
+} from "./calibration-store";
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Result evaluation
@@ -499,6 +503,9 @@ export async function processResultsForDate(dateStr: string): Promise<{
 
   // Update source accuracy, weights, Platt calibration params, AND rolling
   // reliability metrics (Brier, CLV) for source weighting.
+  // Also fits per-source isotonic regression when n >= 30 — a more flexible
+  // non-parametric calibration that beats Platt on non-monotonic miscalibration.
+  const isotonicFits = new Map<string, IsotonicFit>();
   for (const [sourceId, u] of sourceUpdates.entries()) {
     const source = await db.source.findUnique({ where: { id: sourceId } });
     if (!source) continue;
@@ -515,6 +522,8 @@ export async function processResultsForDate(dateStr: string): Promise<{
     let plattA = source.calibrationA;
     let plattB = source.calibrationB;
     let plattN = source.calibrationN;
+    // Track the combined-sample window so we can reuse it for isotonic fit.
+    let combinedForIsotonic: Array<{ pred: number; actual: number }> | null = null;
     if (samples.length >= 10) {
       // Combine with existing samples for stability — we keep a rolling
       // window of the most recent 500 samples per source.
@@ -527,6 +536,23 @@ export async function processResultsForDate(dateStr: string): Promise<{
       plattA = params.a;
       plattB = params.b;
       plattN = combined.length;
+      combinedForIsotonic = combined;
+    }
+
+    // ── Isotonic regression (non-parametric calibration) ─────────────────────
+    // Fit when we have ≥30 samples — below that, Platt is more stable.
+    // Isotonic captures non-monotonic miscalibration (e.g. underconfident at
+    // low p, overconfident at high p) that Platt's 2-param logistic can't.
+    // The fit is persisted via calibration-store and read at prediction time.
+    if (combinedForIsotonic && combinedForIsotonic.length >= 30) {
+      try {
+        const fit = fitIsotonic(combinedForIsotonic, { minSamples: 30, minPerBucket: 5 });
+        if (fit.points.length >= 2) {
+          isotonicFits.set(sourceId, fit);
+        }
+      } catch {
+        // isotonic fit failed for this source — Platt remains as fallback
+      }
     }
 
     // ── Rolling Brier (30-day window) ────────────────────────────────────────
@@ -601,6 +627,27 @@ export async function processResultsForDate(dateStr: string): Promise<{
         samplesJson: JSON.stringify(combined),
       },
     });
+  }
+
+  // ── Persist per-source isotonic regression fits ────────────────────────────
+  // Stored as a single JSON blob in ModelState (key: source_isotonic_fits_v1).
+  // The engine loads this map at prediction time and prefers isotonic over
+  // Platt when a fit exists for a given source. Isotonic fits are refit from
+  // scratch each feedback pass (they're cheap — PAVA is O(n log n)) so we
+  // overwrite the entire map atomically rather than merging.
+  if (isotonicFits.size > 0) {
+    try {
+      // Merge with existing fits so sources that had no new samples today
+      // (and thus no entry in `isotonicFits`) keep their previous fit.
+      // Load current map first, then overlay new fits.
+      const { loadIsotonicFits } = await import("./calibration-store");
+      const existing = await loadIsotonicFits();
+      const merged = new Map(existing);
+      for (const [k, v] of isotonicFits.entries()) merged.set(k, v);
+      await persistIsotonicFits(merged);
+    } catch (err) {
+      console.warn("[feedback] isotonic fit persistence failed:", err);
+    }
   }
 
   // Compute CLV for top picks & value bets on this date
@@ -911,6 +958,12 @@ async function computePerformanceSnapshot(
       marketBreakdownJson: JSON.stringify(marketBreakdown),
     },
   });
+
+  // Invalidate the market-quality cache so the next prediction run sees the
+  // fresh per-market Brier/win-rate aggregation. Without this, the engine
+  // would continue to gate markets based on stale snapshot data for up to 10
+  // minutes (the cache TTL).
+  invalidateMarketQualityCache();
 }
 
 /**

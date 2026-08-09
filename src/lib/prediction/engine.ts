@@ -10,7 +10,8 @@
 import { db } from "@/lib/db";
 import type { EnginePrediction, EngineMatchPrediction } from "@/lib/types";
 import type { RawSourcePrediction } from "@/lib/types";
-import { applyPlatt } from "@/lib/learning/calibration";
+import { applyPlatt, applyIsotonic, type IsotonicFit } from "@/lib/learning/calibration";
+import { loadIsotonicFits, loadMarketQualityMap, type MarketQuality } from "@/lib/learning/calibration-store";
 import { kelly as kellyStake, kellyParlay as kellyParlayStake } from "@/lib/learning/kelly";
 import { applyPortfolioCap, type DrawdownState, type DrawdownDecision } from "@/lib/learning/risk";
 import { getCombinedRiskState } from "@/lib/audit/risk-context";
@@ -20,7 +21,7 @@ import { loadEloProbability, DEFAULT_ELO } from "@/lib/learning/elo";
 import { fitGoalModel, goalModelOverUnder, goalModelBtts, goalModelCorrectScore, goalModelMostLikelyScore, goalModel1X2, type GoalModelFit } from "./poisson";
 import { h2hProbability } from "./h2h";
 import { formProbability } from "./form-model";
-import { isSafeHighOddsPick } from "./safe-high-odds";
+import { isSafeHighOddsPick, marketEdgeSurcharge } from "./safe-high-odds";
 import { ENGINE_CONFIG } from "@/lib/config";
 // D3: Injuries + Weather enrichment (real data, not guesswork)
 import type { MatchInjuryReport, MatchWeather, BestBookOdds } from "@/lib/scrapers/match-context";
@@ -40,6 +41,38 @@ interface SourcePick {
   /** Platt calibration params (a, b) for this source — identity if unavailable. */
   calibrationA?: number;
   calibrationB?: number;
+}
+
+/**
+ * Apply the BEST available calibration for a given source's raw probability.
+ *
+ * Preference order:
+ *   1. Per-source isotonic regression — when a fit with n ≥ 30 exists in
+ *      `ctx.isotonicFits`. Non-parametric, captures non-monotonic
+ *      miscalibration (e.g. underconfident at low p, overconfident at high p).
+ *   2. Platt scaling (a, b) — logistic sigmoid. Always available (defaults to
+ *      identity a=1, b=0 when feedback hasn't fitted params yet).
+ *
+ * Closes audit gap B1: isotonic regression was implemented in calibration.ts
+ * but never fitted or applied. Now fitted in feedback.ts (when n ≥ 30) and
+ * applied here at prediction time.
+ */
+function calibratedProb(
+  rawProb: number,
+  sourceId: string,
+  calibrationA: number | undefined,
+  calibrationB: number | undefined,
+  isotonicFits: Map<string, IsotonicFit> | null | undefined
+): number {
+  const fit = isotonicFits?.get(sourceId);
+  if (fit && fit.points.length >= 2 && fit.n >= 30) {
+    try {
+      return applyIsotonic(rawProb, fit);
+    } catch {
+      // isotonic application failed (malformed fit?) — fall through to Platt
+    }
+  }
+  return applyPlatt(rawProb, calibrationA ?? 1, calibrationB ?? 0);
 }
 
 /**
@@ -571,6 +604,17 @@ interface MatchContext {
   // ── B3: Per-(market, league) rolling CLV for the engine's chosen markets ──
   // Key: market name (e.g., "1x2", "ou25"). Value: avgClv (positive = good).
   marketLeagueClv?: Map<string, number> | null;
+  // ── Per-source isotonic regression fits (NEW — closes audit gap B1) ────────
+  // Key: sourceId. Value: fitted IsotonicFit (variable-length breakpoint map).
+  // When a fit exists for a source, the engine PREFERS isotonic over Platt
+  // (more flexible, captures non-monotonic miscalibration). Falls back to
+  // Platt (a, b params) when no isotonic fit is available.
+  isotonicFits?: Map<string, IsotonicFit> | null;
+  // ── Per-market rolling quality (NEW — closes audit gaps B6 + B10) ──────────
+  // Key: market name. Value: rolling 30d Brier proxy + win rate.
+  // Used by the value-bet + safe-high-odds filters to auto-throttle markets
+  // where the model has been miscalibrated recently.
+  marketQuality?: Map<string, MarketQuality> | null;
   /**
    * Real bookmaker odds scraped from external sources, when available.
    * When present, these OVERRIDE the synthesized bookOdds() — they're the
@@ -837,16 +881,22 @@ function gen1X2(ctx: MatchContext): EnginePrediction {
 
   // ── Compute disagreement (stdev of per-source tipster probabilities) ───────
   // Kept from the old code — used for the source-disagreement indicator (C2).
+  // NEW: uses `calibratedProb` helper which prefers per-source isotonic
+  // regression when available, falling back to Platt scaling. This means
+  // the disagreement signal itself reflects the BEST calibration we have,
+  // not just the Platt approximation.
   const probSources = ctx.rawPredictions.filter((r) => r.prediction.probabilities);
   let disagreement: number | undefined;
   if (probSources.length > 0) {
     const perSourceProbs: number[] = [];
     for (const r of probSources) {
       const pr = r.prediction.probabilities!;
-      const a = r.calibrationA ?? 1;
-      const b = r.calibrationB ?? 0;
       const p = selection === "1" ? pr.home : selection === "2" ? pr.away : pr.draw;
-      if (p !== undefined) perSourceProbs.push(applyPlatt(p, a, b));
+      if (p !== undefined) {
+        perSourceProbs.push(
+          calibratedProb(p, r.sourceId, r.calibrationA, r.calibrationB, ctx.isotonicFits)
+        );
+      }
     }
     if (perSourceProbs.length >= 2) {
       const mean = perSourceProbs.reduce((s, p) => s + p, 0) / perSourceProbs.length;
@@ -976,6 +1026,9 @@ function compute1X2Probabilities(ctx: MatchContext): {
   let pAway = tally["2"].weight / totalWeight;
 
   // ── Blend with explicit (calibrated) probabilities if sources expose them ─
+  // NEW: uses `calibratedProb` helper which prefers per-source isotonic
+  // regression (when n ≥ 30) over Platt scaling. Isotonic captures
+  // non-monotonic miscalibration that Platt's 2-param logistic can't.
   const probSources = ctx.rawPredictions.filter((r) => r.prediction.probabilities);
   if (probSources.length > 0) {
     let sumW = 0;
@@ -983,11 +1036,9 @@ function compute1X2Probabilities(ctx: MatchContext): {
     for (const r of probSources) {
       const pr = r.prediction.probabilities!;
       const w = r.weight;
-      const a = r.calibrationA ?? 1;
-      const b = r.calibrationB ?? 0;
-      eHome += applyPlatt(pr.home ?? 0.33, a, b) * w;
-      eDraw += applyPlatt(pr.draw ?? 0.33, a, b) * w;
-      eAway += applyPlatt(pr.away ?? 0.33, a, b) * w;
+      eHome += calibratedProb(pr.home ?? 0.33, r.sourceId, r.calibrationA, r.calibrationB, ctx.isotonicFits) * w;
+      eDraw += calibratedProb(pr.draw ?? 0.33, r.sourceId, r.calibrationA, r.calibrationB, ctx.isotonicFits) * w;
+      eAway += calibratedProb(pr.away ?? 0.33, r.sourceId, r.calibrationA, r.calibrationB, ctx.isotonicFits) * w;
       sumW += w;
     }
     if (sumW > 0) {
@@ -1992,7 +2043,17 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
         const odds = p.bookOdds ?? 0;
         const highOddsBonus =
           odds >= SHO_MIN_ODDS && odds <= SHO_MAX_ODDS ? 0.04 : 0;
-        return { p, score: probScore + edgeBonus + consensusScore + safeBonus + highOddsBonus };
+        // ── NEW (gap B11): disagreement penalty ──────────────────────────────
+        // Picks where sources strongly disagree get penalized. A 0.20 stdev
+        // (one source 95%, three sources 50%) subtracts 0.10 from the score —
+        // enough to break ties against "lottery" picks without overwhelming
+        // the probability/edge/consensus signals. Skipped when disagreement
+        // is undefined (cold start for that pick).
+        const disagreementPenalty = (p.disagreement ?? 0) * ENGINE_CONFIG.TOP_PICK_DISAGREEMENT_PENALTY;
+        return {
+          p,
+          score: probScore + edgeBonus + consensusScore + safeBonus + highOddsBonus - disagreementPenalty,
+        };
       })
       .sort((a, b) => b.score - a.score);
     if (scored.length > 0) {
@@ -2011,12 +2072,18 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
   // Filter rules (all thresholds configurable via env, see ENGINE_CONFIG):
   //   1. Edge ≥ VALUE_BET_MIN_EDGE (default 2.5%) — below this is noise.
   //      Backtests show picks below 2.5% edge have ~neutral long-run ROI.
+  //      NEW (gap B6+B10): edge threshold is RAISED by MARKET_BRIER_EDGE_SURCHARGE
+  //      for markets with rolling 30d Brier proxy > MARKET_BRIER_WARN. Picks on
+  //      noisy markets need 3% MORE edge to be flagged as value.
   //   2. Probability in [VALUE_BET_MIN_PROB, VALUE_BET_MAX_PROB] (default 0.40–0.82).
   //   3. At least VALUE_BET_MIN_SOURCES independent sources agree (default 1).
   //   4. Bookmaker odds ≥ VALUE_BET_MIN_ODDS (default 1.45) — exclude low-odds
   //      "value" picks (e.g. O1.5 at 1.20) where the risk/reward is poor even
   //      with positive edge. A 1.20-odds pick needs 5 wins to offset 1 loss.
   //   5. Exclude combo markets (bet_builder, correct_score, htft) — too noisy.
+  //   6. NEW (gap B11): disagreement ≤ VALUE_BET_MAX_DISAGREEMENT — exclude
+  //      "lottery" picks where sources strongly disagree. The edge on a high-
+  //      disagreement pick is illusory (one source is at 95%, others at 50%).
   //
   // Consensus bonus still applies: 3+ agreeing sources add +0.04 to edge,
   // 2 sources add +0.02. This rewards broad agreement beyond the hard filter.
@@ -2026,12 +2093,18 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
     const adjustedEdge = (p.edge ?? 0) + consensusBonus;
     p.edge = adjustedEdge;
     const odds = p.bookOdds ?? 0;
+    // NEW: per-market edge surcharge — raises the bar for noisy markets
+    const surcharge = marketEdgeSurcharge(p.market, ctx.marketQuality);
+    const minEdgeForThisMarket = ENGINE_CONFIG.VALUE_BET_MIN_EDGE + surcharge;
     if (
-      adjustedEdge > ENGINE_CONFIG.VALUE_BET_MIN_EDGE &&
+      adjustedEdge > minEdgeForThisMarket &&
       p.probability >= ENGINE_CONFIG.VALUE_BET_MIN_PROB &&
       p.probability <= ENGINE_CONFIG.VALUE_BET_MAX_PROB &&
       (p.consensusSources ?? 0) >= ENGINE_CONFIG.VALUE_BET_MIN_SOURCES &&
       odds >= ENGINE_CONFIG.VALUE_BET_MIN_ODDS &&
+      // NEW (gap B11): disagreement gate
+      (p.disagreement === null || p.disagreement === undefined ||
+        p.disagreement <= ENGINE_CONFIG.VALUE_BET_MAX_DISAGREEMENT) &&
       p.market !== "bet_builder" &&
       p.market !== "correct_score" &&
       p.market !== "htft"
@@ -2067,6 +2140,7 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
     if (!isSafeHighOddsPick(p, {
       marketLeagueClv: ctx.marketLeagueClv,
       leagueId: ctx.leagueId ?? null,
+      marketQuality: ctx.marketQuality,
     })) continue;
     p.isSafeHighOdds = true;
     // Safe high-odds picks are ALSO value bets — ensure they appear in both
@@ -2136,6 +2210,18 @@ export async function generatePredictionsForDate(
 
   // ── B3: Load per-(market, league) CLV map for the safe-high-odds gate ──────
   const marketLeagueClvMap = await loadMarketLeagueClvMap();
+
+  // ── NEW (gap B1): Load per-source isotonic regression fits ────────────────
+  // Used by `calibratedProb()` to PREFER isotonic over Platt when a fit
+  // exists. Isotonic captures non-monotonic miscalibration that Platt's
+  // 2-param logistic can't — meaningful uplift on sources with non-symmetric
+  // calibration curves. Empty map on cold start (no fits persisted yet).
+  const isotonicFitsMap = await loadIsotonicFits();
+
+  // ── NEW (gaps B6 + B10): Load per-market rolling quality map ──────────────
+  // Used by value-bet + safe-high-odds filters to auto-throttle markets with
+  // poor recent calibration (high Brier proxy). Empty map on cold start.
+  const marketQualityMap = await loadMarketQualityMap(30);
 
   // ── A2: Load Elo priors for each match in parallel ────────────────────────
   // For each match, look up the home/away team's Elo rating in the match's
@@ -2260,6 +2346,10 @@ export async function generatePredictionsForDate(
       eloPrior: eloPriorMap.get(match.id) ?? null,
       // ── B3: market-league CLV map for safe-high-odds gate ────────────────
       marketLeagueClv: marketLeagueClvMap,
+      // ── NEW (gap B1): per-source isotonic regression fits ─────────────────
+      isotonicFits: isotonicFitsMap,
+      // ── NEW (gaps B6 + B10): per-market rolling quality map ──────────────
+      marketQuality: marketQualityMap,
       // Parse real market odds from oddsJson — these OVERRIDE synthesized
       // bookOdds whenever a market+selection match is available.
       marketOdds: parseMarketOdds(match.oddsJson),

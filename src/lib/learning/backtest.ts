@@ -41,6 +41,13 @@ import {
 import type { EnginePrediction } from "@/lib/types";
 import { brierScore } from "./calibration";
 import { kelly, kellyParlay } from "./kelly";
+import { ENGINE_CONFIG } from "@/lib/config";
+import {
+  loadMLWeights,
+  persistMLWeights,
+  type MLWeightVector,
+} from "./calibration-store";
+import { ML_WEIGHTS, invalidateMLWeightsCache } from "./parlay-ml";
 
 export interface BacktestDayResult {
   date: string;
@@ -185,7 +192,7 @@ export async function runBacktest(
   const bestSources = sourceList.slice(0, 3);
   const worstSources = sourceList.slice(-3).reverse();
 
-  return {
+  const summary: BacktestSummary = {
     startDate,
     endDate,
     daysAnalyzed: perDay.length,
@@ -206,6 +213,152 @@ export async function runBacktest(
     worstSources,
     perDay,
   };
+
+  // ── NEW (gap B8): Auto-tune ML weights via EMA update ──────────────────────
+  // After each backtest pass, the 6 parlay-ml weights are nudged based on
+  // aggregate signals from this backtest. The update is conservative (EMA
+  // rate = ML_WEIGHT_EMA, default 0.10) and weights are renormalized to
+  // sum to 1.0 after the update. Disable by setting ML_WEIGHT_EMA=0.
+  //
+  // The signals used:
+  //   - aggregateBrier (calibration quality) → drives `prob` weight
+  //   - aggregateWinRate (overall accuracy) → drives `sourceQuality` weight
+  //   - aggregateClv (line-beating) → drives `marketClv` weight
+  //   - best-vs-worst market win rate spread → drives `sourceCohesion` weight
+  //     (high spread = sources agree on which markets are predictable)
+  //
+  // The `h2h` and `tierHistory` weights are NOT auto-tuned — H2H is the
+  // dominant safety signal (user pinned it) and tierHistory is a slow-moving
+  // Bayesian prior that needs many samples to be meaningful.
+  try {
+    await autoTuneMLWeights(summary);
+  } catch (err) {
+    console.warn("[backtest] ML weight auto-tune failed:", err);
+  }
+
+  return summary;
+}
+
+/**
+ * NEW (gap B8): Auto-tune the parlay-ml weight vector via conservative EMA.
+ *
+ * Loads the current weight vector (from ModelState or hardcoded defaults),
+ * computes a per-component adjustment signal from the backtest summary, and
+ * persists the updated vector. The cache in parlay-ml.ts is invalidated so
+ * the next parlay build picks up the new weights.
+ *
+ * The update is bounded:
+ *   - Each component moves by at most ±0.03 per pass (controlled by EMA × delta)
+ *   - Weights are clamped to [0.02, 0.60] to prevent any single component
+ *     from dominating or vanishing
+ *   - Weights are renormalized to sum to exactly 1.0 after the update
+ *
+ * Cold start: when no tuned vector exists yet, the hardcoded ML_WEIGHTS
+ * defaults are used as the starting point.
+ */
+async function autoTuneMLWeights(summary: BacktestSummary): Promise<void> {
+  const lr = ENGINE_CONFIG.ML_WEIGHT_EMA;
+  if (lr <= 0) return; // auto-tuning disabled
+
+  // Need enough samples for the signal to be meaningful
+  if (summary.totalEvaluated < 30) return;
+
+  // Load current weights (or defaults)
+  const current = (await loadMLWeights()) ?? {
+    prob: ML_WEIGHTS.prob,
+    sourceCohesion: ML_WEIGHTS.sourceCohesion,
+    marketClv: ML_WEIGHTS.marketClv,
+    sourceQuality: ML_WEIGHTS.sourceQuality,
+    tierHistory: ML_WEIGHTS.tierHistory,
+    h2h: ML_WEIGHTS.h2h,
+  };
+
+  // ── Compute adjustment signals ────────────────────────────────────────────
+  // Each signal is in [-1, +1]: positive = bump weight up, negative = bump down.
+
+  // 1. Calibration quality (Brier): 0.18 = good, 0.22 = bad
+  //    Low Brier → calibrated prob is informative → bump `prob` weight up
+  const brierSignal =
+    summary.aggregateBrier <= 0.18 ? +0.5 :
+    summary.aggregateBrier >= 0.22 ? -0.5 :
+    (0.22 - summary.aggregateBrier) / 0.04 * 0.5 - 0.25; // linear in [0.18, 0.22]
+
+  // 2. Overall win rate: 0.55 = good, 0.50 = random
+  //    High win rate → sources are sharp → bump `sourceQuality` weight up
+  const winRateSignal = Math.max(-0.5, Math.min(0.5, (summary.aggregateWinRate - 0.525) * 4));
+
+  // 3. CLV (closing line value): positive = good
+  //    Positive CLV → market-CLV component is valuable → bump `marketClv` weight up
+  const clvSignal = summary.aggregateClv !== null
+    ? Math.max(-0.5, Math.min(0.5, (summary.aggregateClv / 0.02) * 0.5))
+    : 0; // no CLV data → neutral
+
+  // 4. Best-vs-worst market spread: high spread = sources discriminate well
+  //    This is a proxy for source cohesion (sources agreeing on which markets
+  //    are predictable). High spread → bump `sourceCohesion` weight up.
+  const marketWinRates = Object.values(summary.marketBreakdown)
+    .filter((m) => m.total >= 5)
+    .map((m) => (m.total > 0 ? m.correct / m.total : 0));
+  const marketSpread = marketWinRates.length >= 3
+    ? Math.max(...marketWinRates) - Math.min(...marketWinRates)
+    : 0;
+  const cohesionSignal = Math.max(-0.5, Math.min(0.5, (marketSpread - 0.15) * 3));
+
+  // ── Apply EMA update ──────────────────────────────────────────────────────
+  // Each component moves toward (current + signal * 0.05) at rate `lr`.
+  // The 0.05 cap limits the magnitude of the adjustment per pass.
+  const MAX_DELTA = 0.05;
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const updated: MLWeightVector = {
+    prob: clamp(
+      current.prob + lr * (brierSignal * MAX_DELTA),
+      0.05, 0.60
+    ),
+    sourceCohesion: clamp(
+      current.sourceCohesion + lr * (cohesionSignal * MAX_DELTA),
+      0.02, 0.40
+    ),
+    marketClv: clamp(
+      current.marketClv + lr * (clvSignal * MAX_DELTA),
+      0.02, 0.30
+    ),
+    sourceQuality: clamp(
+      current.sourceQuality + lr * (winRateSignal * MAX_DELTA),
+      0.02, 0.40
+    ),
+    // tierHistory + h2h are NOT auto-tuned (see comment above)
+    tierHistory: current.tierHistory,
+    h2h: current.h2h,
+  };
+
+  // ── Renormalize to sum to 1.0 ─────────────────────────────────────────────
+  const sum = updated.prob + updated.sourceCohesion + updated.marketClv +
+    updated.sourceQuality + updated.tierHistory + updated.h2h;
+  if (sum > 0) {
+    updated.prob /= sum;
+    updated.sourceCohesion /= sum;
+    updated.marketClv /= sum;
+    updated.sourceQuality /= sum;
+    updated.tierHistory /= sum;
+    updated.h2h /= sum;
+  }
+
+  // ── Persist + invalidate cache ────────────────────────────────────────────
+  await persistMLWeights(updated);
+  invalidateMLWeightsCache();
+
+  console.info(
+    `[backtest] ML weights auto-tuned: ` +
+    `prob=${updated.prob.toFixed(3)} ` +
+    `cohesion=${updated.sourceCohesion.toFixed(3)} ` +
+    `marketClv=${updated.marketClv.toFixed(3)} ` +
+    `sourceQuality=${updated.sourceQuality.toFixed(3)} ` +
+    `tierHistory=${updated.tierHistory.toFixed(3)} ` +
+    `h2h=${updated.h2h.toFixed(3)} ` +
+    `(brier=${summary.aggregateBrier.toFixed(3)}, ` +
+    `winRate=${summary.aggregateWinRate.toFixed(3)}, ` +
+    `clv=${summary.aggregateClv?.toFixed(3) ?? "n/a"})`
+  );
 }
 
 /**

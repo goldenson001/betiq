@@ -233,6 +233,70 @@ export const ENGINE_CONFIG = {
   // (one source 95%, three sources 50%) from investment-grade recommendations.
   SAFE_HIGH_ODDS_MAX_DISAGREEMENT: num("SAFE_HIGH_ODDS_MAX_DISAGREEMENT", 0.15, 0.02, 0.40),
 
+  // ── Value-bet disagreement gate (NEW — closes audit gap B11) ──────────────
+  // Maximum per-source stdev for a pick to be flagged as a value bet. Default
+  // 0.18 — slightly looser than the safe-high-odds gate (0.15) because value
+  // bets are a broader tier, but still filters the worst "lottery" picks
+  // where one source is at 95% and others are at 50%. Picks above this
+  // threshold are NOT flagged as value bets even if their edge clears the
+  // VALUE_BET_MIN_EDGE floor — high disagreement means the edge is illusory.
+  VALUE_BET_MAX_DISAGREEMENT: num("VALUE_BET_MAX_DISAGREEMENT", 0.18, 0.02, 0.40),
+
+  // ── Top-pick disagreement penalty (NEW — closes audit gap B11) ────────────
+  // Multiplier applied to disagreement when scoring top-pick candidates.
+  // Default 0.5 — each 0.10 of stdev subtracts 0.05 from the score. Enough
+  // to break ties against high-disagreement picks without overwhelming the
+  // probability/edge/consensus signals. Set to 0.0 to disable.
+  TOP_PICK_DISAGREEMENT_PENALTY: num("TOP_PICK_DISAGREEMENT_PENALTY", 0.5, 0.0, 2.0),
+
+  // ── Per-market Brier gate (NEW — closes audit gaps B6 + B10) ──────────────
+  // Maximum rolling 30-day Brier proxy for a market to remain eligible for
+  // the safe-high-odds tier. Default 0.22 — excludes markets that are nearly
+  // random (pure 50/50 = 0.25). Markets above this threshold are auto-throttled
+  // out of investment-grade recommendations until their calibration improves.
+  //
+  // The Brier proxy is computed in calibration-store.ts as 2*winRate*(1-winRate)
+  // from PerformanceSnapshot.marketBreakdownJson. Markets with very few
+  // samples (<10) are exempt from the gate.
+  MARKET_BRIER_MAX: num("MARKET_BRIER_MAX", 0.22, 0.15, 0.25),
+
+  // ── Edge surcharge for high-Brier markets (NEW) ───────────────────────────
+  // When a market's rolling Brier proxy exceeds MARKET_BRIER_WARN (default
+  // 0.18 — moderate miscalibration), the value-bet min-edge is raised by
+  // this amount. Default 0.03 — picks on noisy markets need 3% MORE edge
+  // than the standard VALUE_BET_MIN_EDGE to be flagged. Compounding with
+  // MARKET_BRIER_MAX (hard exclusion above 0.22), this creates a soft throttle
+  // band: 0.18-0.22 = surcharge, >0.22 = excluded.
+  MARKET_BRIER_WARN: num("MARKET_BRIER_WARN", 0.18, 0.10, 0.24),
+  MARKET_BRIER_EDGE_SURCHARGE: num("MARKET_BRIER_EDGE_SURCHARGE", 0.03, 0.0, 0.10),
+
+  // ── ML weight auto-tuning (NEW — closes audit gap B8) ─────────────────────
+  // EMA learning rate for the parlay-ml weight vector. After each backtest
+  // pass, the per-component predictive power is computed and the weights are
+  // updated: new = (1 - lr) * old + lr * adjusted. Default 0.10 — slow enough
+  // to avoid noise-driven swings, fast enough to adapt within ~20 backtests.
+  // Set to 0.0 to disable auto-tuning (weights stay at hardcoded defaults).
+  ML_WEIGHT_EMA: num("ML_WEIGHT_EMA", 0.10, 0.0, 0.5),
+
+  // ── 7-day ROI Kelly throttle (NEW — direct lever for "daily win ROI") ─────
+  // When the model's rolling 7-day ROI is negative, parlay Kelly stakes are
+  // multiplied down to protect capital while the model recalibrates. This is
+  // INDEPENDENT of the per-tier Bayesian shrinkage (which tracks lifetime
+  // tier stats) — it reacts to short-term regime shifts.
+  //
+  //   ROI_7D_DEGRADE_PCT — once 7-day avg ROI ≤ this (default -5%), reduce
+  //   stakes by ROI_7D_DEGRADED_FACTOR (default 0.5 = halve).
+  //
+  //   ROI_7D_HALT_PCT — once 7-day avg ROI ≤ this (default -10%), reduce
+  //   stakes by ROI_7D_HALTED_FACTOR (default 0.25 = quarter).
+  //
+  // Recovery is automatic — once the 7-day avg ROI recovers above -5%, full
+  // Kelly resumes.
+  ROI_7D_DEGRADE_PCT: num("ROI_7D_DEGRADE_PCT", -0.05, -0.30, 0.0),
+  ROI_7D_HALT_PCT: num("ROI_7D_HALT_PCT", -0.10, -0.40, 0.0),
+  ROI_7D_DEGRADED_FACTOR: num("ROI_7D_DEGRADED_FACTOR", 0.5, 0.1, 1.0),
+  ROI_7D_HALTED_FACTOR: num("ROI_7D_HALTED_FACTOR", 0.25, 0.0, 1.0),
+
   // ── Daily-loss circuit breaker (B5 — REAL-MONEY SAFETY) ───────────────────
   // Hard stop on the CURRENT day's realized losses, independent of the
   // rolling 7-day drawdown check. The drawdown breaker reacts to a sustained
