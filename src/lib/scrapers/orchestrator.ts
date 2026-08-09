@@ -29,6 +29,11 @@ import type { ScrapeResult, ScrapedMatchData, NormalizedMatch } from "@/lib/type
 import { scrapeEspn, ESPN_LEAGUE_COUNT } from "./espn";
 import { scrapeFootballData } from "./football-data";
 import { scrapeTheOddsApi } from "./the-odds-api";
+// ── NEW: 5 truly-free no-auth sources (Task D) ──────────────────────────────
+import { scrapeOpenFootball } from "./openfootball";
+import { scrapeClubElo } from "./clubelo";
+import { scrapeOpenLigaDb } from "./openligadb";
+import { scrapeUnderstat } from "./understat";
 import { dedupeMatches, type DedupeResult } from "./dedupe";
 
 interface SourceDef {
@@ -40,9 +45,18 @@ interface SourceDef {
   scrape: (date?: string) => Promise<ScrapeResult>;
 }
 
-// The 3 production-grade sources. Each is a real JSON API — no HTML scraping,
+// The production-grade sources. Each is a real JSON API — no HTML scraping,
 // no Cloudflare battles, no anti-bot whack-a-mole. This is the clean-source
 // policy: if a source can't be reached via a stable JSON API, it doesn't run.
+//
+// Source priorities + weights:
+//   - ESPN (0.7) — canonical fixtures + DraftKings odds + H2H + form
+//   - the-odds-api (0.6) — best live odds data, multi-book aggregation
+//   - football-data.org (0.5) — reliable API, top-5 leagues + UCL
+//   - understat (0.5) — gold-standard xG + per-match forecast (Task D)
+//   - clubelo (0.0 — TeamRating sync only, no RawPredictions)
+//   - openfootball (0.3) — fixtures fallback when ESPN rate-limits
+//   - openligadb (0.3) — German fixtures + goal events (MatchGoalEvent)
 const SOURCES: SourceDef[] = [
   {
     name: "espn",
@@ -65,6 +79,35 @@ const SOURCES: SourceDef[] = [
     providesFixtures: true, // Real fixtures from JSON API
     scrape: scrapeFootballData,
   },
+  // ── NEW (Task D): 4 truly-free no-auth sources ────────────────────────────
+  {
+    name: "understat",
+    displayName: "understat.com",
+    url: "https://understat.com",
+    providesFixtures: true, // xG data + per-match forecast
+    scrape: scrapeUnderstat,
+  },
+  {
+    name: "clubelo",
+    displayName: "ClubElo",
+    url: "http://api.clubelo.com",
+    providesFixtures: false, // TeamRating sync only — no per-match predictions
+    scrape: scrapeClubElo,
+  },
+  {
+    name: "openfootball",
+    displayName: "openfootball/football.json",
+    url: "https://github.com/openfootball/football.json",
+    providesFixtures: true, // Zero-fragility fixtures fallback
+    scrape: scrapeOpenFootball,
+  },
+  {
+    name: "openligadb",
+    displayName: "OpenLigaDB",
+    url: "https://api.openligadb.de",
+    providesFixtures: true, // German fixtures + goal events
+    scrape: scrapeOpenLigaDb,
+  },
 ];
 
 export async function ensureSources(): Promise<void> {
@@ -75,10 +118,18 @@ export async function ensureSources(): Promise<void> {
     //   - ESPN:              0.7 (canonical fixtures + odds + H2H + form)
     //   - the-odds-api:      0.6 (best odds data, multi-book aggregation)
     //   - football-data.org: 0.5 (reliable API, real fixtures, top-5 leagues + UCL)
+    //   - understat:         0.5 (gold-standard xG + per-match forecast)
+    //   - openfootball:      0.3 (fixtures fallback only — no odds/predictions)
+    //   - openligadb:        0.3 (German fixtures only — limited coverage)
+    //   - clubelo:           0.3 (TeamRating sync only — no RawPredictions)
     const startingWeight =
       s.name === "espn" ? 0.7 :
       s.name === "the_odds_api" ? 0.6 :
       s.name === "football_data" ? 0.5 :
+      s.name === "understat" ? 0.5 :
+      s.name === "clubelo" ? 0.3 :
+      s.name === "openfootball" ? 0.3 :
+      s.name === "openligadb" ? 0.3 :
       0.3;
     if (!existing) {
       await db.source.create({
@@ -97,6 +148,7 @@ export async function ensureSources(): Promise<void> {
       if (s.name === "espn" && existing.weight < 0.6) updates.weight = 0.7;
       if (s.name === "the_odds_api" && existing.weight < 0.5) updates.weight = 0.6;
       if (s.name === "football_data" && existing.weight < 0.4) updates.weight = 0.5;
+      if (s.name === "understat" && existing.weight < 0.4) updates.weight = 0.5;
       await db.source.update({ where: { id: existing.id }, data: updates });
     }
   }

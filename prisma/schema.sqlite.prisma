@@ -139,6 +139,69 @@ model TeamRating {
   @@index([leagueId])
 }
 
+// ──────────────────────────────────────────────────────────────────────────────
+// Per-team xG history (Source 4: understat.com)
+// ──────────────────────────────────────────────────────────────────────────────
+// understat.com provides per-team xG / xGA / npxG / npxGA / ppda / deep / xpts
+// for every match a team plays in supported leagues (EPL, La Liga, Serie A,
+// Bundesliga, Ligue 1, RFPL). We persist this for two reasons:
+//
+//   1. PREDICTION PRIOR — understat's xG data is a stronger signal than
+//      BetIQ's hand-rolled Poisson λ derived from 1X2 implied prob. Blending
+//      understat's xG/xGA into the Poisson fit (via prior on λ_h, λ_a) is
+//      expected to deliver 5-15% Brier improvement on Over/Under markets.
+//
+//   2. UNDERSTAT FORECAST — understat publishes its own per-match
+//      {win, draw, loss} probability triple based on its xG model. This
+//      becomes a 4th tipster source in the ensemble (alongside ESPN,
+//      the-odds-api, football-data). understat's xG model is well-regarded
+//      in the betting community — often more accurate than tipster consensus.
+//
+// Populated by src/lib/scrapers/understat.ts. One row per team per matchweek
+// (so 38 rows per EPL team per season). The `h_a` field indicates home/away.
+// ──────────────────────────────────────────────────────────────────────────────
+model TeamXGHistory {
+  id              String   @id @default(cuid())
+  teamName        String   // BetIQ-normalized team name
+  // League-season identifier, e.g. "EPL_2024" — understat uses league codes
+  // EPL / La Liga / Serie A / Bundesliga / Ligue 1 / RFPL + season start year.
+  leagueSeason    String
+  // Match date "YYYY-MM-DD" (understat provides UK-local "YYYY-MM-DD HH:MM:SS"
+  // — we slice the date for stable indexing).
+  matchDate       String
+  // Home or away for this team
+  side            String   // "home" | "away"
+  // xG metrics from understat
+  xG              Float    // expected goals FOR
+  xGA             Float    // expected goals AGAINST
+  npxG            Float    // non-penalty xG FOR
+  npxGA           Float    // non-penalty xG AGAINST
+  // Passes per defensive action (lower = more aggressive press)
+  ppdaAtt         Float    // PPDA attacks
+  ppdaDef         Float    // PPDA defense
+  ppdaAllowedAtt  Float    // opponent's PPDA attacks (against this team)
+  ppdaAllowedDef  Float    // opponent's PPDA defense
+  // Deep completions (passes within 20m of goal)
+  deep            Float
+  deepAllowed     Float
+  // Actual result
+  scored          Int
+  conceded        Int
+  result          String   // "w" | "d" | "l"
+  // Expected points + cumulative season totals
+  xpts            Float
+  wins            Int
+  draws           Int
+  loses           Int
+  pts             Int
+  npxGD           Float    // non-penalty xG difference
+  createdAt       DateTime @default(now())
+
+  @@unique([teamName, leagueSeason, matchDate, side])
+  @@index([teamName, leagueSeason])
+  @@index([matchDate])
+}
+
 model League {
   id        String   @id @default(cuid())
   name      String   @unique
@@ -203,9 +266,51 @@ model Match {
 
   rawPredictions RawPrediction[]
   predictions    Prediction[]
+  goalEvents     MatchGoalEvent[]
   @@index([matchDate])
   @@index([kickoffUtc])
   @@index([status])
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Per-match goal events (Source 3: OpenLigaDB)
+// ──────────────────────────────────────────────────────────────────────────────
+// OpenLigaDB provides rich goal-event data for German leagues: minute, scorer,
+// team, penalty/own-goal/overtime flags. We persist this for two reasons:
+//   1. Enables a future "late goal (75'+)" prediction market — per-team late-
+//      goal propensity is a strong signal for in-play + second-half O/U markets.
+//   2. Backfill source for matches where ESPN doesn't return goal events.
+//
+// One row per goal scored. Populated by src/lib/scrapers/openligadb.ts when
+// the orchestrator detects a finished Bundesliga / 2. Bundesliga match.
+// ──────────────────────────────────────────────────────────────────────────────
+model MatchGoalEvent {
+  id          String   @id @default(cuid())
+  matchId     String
+  match       Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  // External ID from OpenLigaDB (goalID). Used for idempotency — re-running
+  // the scraper won't duplicate rows.
+  externalGoalId String
+  // Running score AFTER this goal was scored.
+  scoreHome   Int
+  scoreAway   Int
+  // Minute the goal was scored (1-90, or 90+ for stoppage time).
+  matchMinute Int
+  // Scorer name as reported by OpenLigaDB (e.g. "F. Wirtz", "Granit Xhaka").
+  scorerName  String
+  // Which team scored — "home" or "away".
+  scoringSide String
+  // Goal type flags
+  isPenalty   Boolean  @default(false)
+  isOwnGoal   Boolean  @default(false)
+  isOvertime  Boolean  @default(false) // stoppage time, NOT extra time
+  // Free-form comment from OpenLigaDB (e.g. "+11" = 11 min into stoppage)
+  comment     String?
+  createdAt   DateTime @default(now())
+
+  @@unique([matchId, externalGoalId])
+  @@index([matchId])
+  @@index([matchMinute])
 }
 
 model RawPrediction {

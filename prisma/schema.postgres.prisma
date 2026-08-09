@@ -143,6 +143,45 @@ model TeamRating {
   @@index([leagueId])
 }
 
+// ──────────────────────────────────────────────────────────────────────────────
+// Per-team xG history (Source 4: understat.com)
+// ──────────────────────────────────────────────────────────────────────────────
+// Per-match xG/xGA/npxG/npxGA/ppda/deep/xpts per team. Two purposes:
+//   1. PREDICTION PRIOR — stronger signal than hand-rolled Poisson λ.
+//   2. UNDERSTAT FORECAST — becomes a 4th tipster source in the ensemble.
+// ──────────────────────────────────────────────────────────────────────────────
+model TeamXGHistory {
+  id              String   @id @default(cuid())
+  teamName        String
+  leagueSeason    String
+  matchDate       String
+  side            String
+  xG              Float
+  xGA             Float
+  npxG            Float
+  npxGA           Float
+  ppdaAtt         Float
+  ppdaDef         Float
+  ppdaAllowedAtt  Float
+  ppdaAllowedDef  Float
+  deep            Float
+  deepAllowed     Float
+  scored          Int
+  conceded        Int
+  result          String
+  xpts            Float
+  wins            Int
+  draws           Int
+  loses           Int
+  pts             Int
+  npxGD           Float
+  createdAt       DateTime @default(now())
+
+  @@unique([teamName, leagueSeason, matchDate, side])
+  @@index([teamName, leagueSeason])
+  @@index([matchDate])
+}
+
 model League {
   id        String   @id @default(cuid())
   name      String   @unique
@@ -217,9 +256,38 @@ model Match {
 
   rawPredictions RawPrediction[]
   predictions    Prediction[]
+  goalEvents     MatchGoalEvent[]
   @@index([matchDate])
   @@index([kickoffUtc])
   @@index([status])
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Per-match goal events (Source 3: OpenLigaDB)
+// ──────────────────────────────────────────────────────────────────────────────
+// OpenLigaDB provides rich goal-event data for German leagues: minute, scorer,
+// team, penalty/own-goal/overtime flags. Persisted for future "late goal"
+// prediction market + backfill source for matches where ESPN lacks events.
+// ──────────────────────────────────────────────────────────────────────────────
+model MatchGoalEvent {
+  id          String   @id @default(cuid())
+  matchId     String
+  match       Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  externalGoalId String
+  scoreHome   Int
+  scoreAway   Int
+  matchMinute Int
+  scorerName  String
+  scoringSide String
+  isPenalty   Boolean  @default(false)
+  isOwnGoal   Boolean  @default(false)
+  isOvertime  Boolean  @default(false)
+  comment     String?
+  createdAt   DateTime @default(now())
+
+  @@unique([matchId, externalGoalId])
+  @@index([matchId])
+  @@index([matchMinute])
 }
 
 model RawPrediction {
