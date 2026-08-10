@@ -42,6 +42,13 @@ interface SourcePick {
   /** Platt calibration params (a, b) for this source — identity if unavailable. */
   calibrationA?: number;
   calibrationB?: number;
+  /**
+   * The source's stated probability for THIS pick (the selected outcome),
+   * not for the 1X2 market. e.g. for a BTTS pick="no", this would be the
+   * source's P(BTTS=no). When present and there's only 1 source, weightedMode
+   * uses this directly instead of returning a meaningless 1.0.
+   */
+  pickProbability?: number;
 }
 
 /**
@@ -79,7 +86,7 @@ function calibratedProb(
 /**
  * Weighted-mode pick: returns the selection with highest total source weight.
  */
-function weightedMode(picks: SourcePick[]): {
+function weightedMode(picks: SourcePick[], opts?: { singleSourceDefaultProb?: number }): {
   selection: string;
   probability: number;
   sources: { sourceId?: string; source: string; pick: string; weight: number }[];
@@ -102,7 +109,17 @@ function weightedMode(picks: SourcePick[]): {
     }
   }
   const totalWeight = picks.reduce((s, p) => s + p.weight, 0);
-  const probability = totalWeight > 0 ? bestWeight / totalWeight : 0;
+  let probability: number;
+  if (totalWeight === 0) {
+    probability = 0;
+  } else if (picks.length === 1) {
+    // Single source — bestWeight/totalWeight is meaninglessly 1.0 here.
+    // Prefer the source's stated probability for the picked outcome, else
+    // fall back to a per-market sensible default (caller-supplied).
+    probability = picks[0].pickProbability ?? opts?.singleSourceDefaultProb ?? 0.65;
+  } else {
+    probability = bestWeight / totalWeight;
+  }
   return {
     selection: bestPick,
     probability,
@@ -1034,9 +1051,27 @@ function compute1X2Probabilities(ctx: MatchContext): {
     }
   }
   const totalWeight = picks.reduce((s, p) => s + p.weight, 0) || 1;
-  let pHome = tally["1"].weight / totalWeight;
-  let pDraw = tally.X.weight / totalWeight;
-  let pAway = tally["2"].weight / totalWeight;
+  // For single-source 1X2, the mode-derived probabilities are degenerate (1/0/0).
+  // If the source exposes explicit probabilities, use those directly for the
+  // mode blend — otherwise the 60% mode weight crushes the 40% explicit weight
+  // and produces inflated extreme probabilities (e.g. pHome=0.78 instead of 0.45).
+  const singleSourceWithProbs = picks.length === 1 && picks[0].probabilities;
+  let pHome: number;
+  let pDraw: number;
+  let pAway: number;
+  if (singleSourceWithProbs) {
+    const pr = picks[0].probabilities!;
+    pHome = pr.home ?? 0.33;
+    pDraw = pr.draw ?? 0.34;
+    pAway = pr.away ?? 0.33;
+    // Re-normalize in case the source's stated probs don't sum to 1.
+    const sumP = pHome + pDraw + pAway;
+    if (sumP > 0) { pHome /= sumP; pDraw /= sumP; pAway /= sumP; }
+  } else {
+    pHome = tally["1"].weight / totalWeight;
+    pDraw = tally.X.weight / totalWeight;
+    pAway = tally["2"].weight / totalWeight;
+  }
 
   // ── Blend with explicit (calibrated) probabilities if sources expose them ─
   // NEW: uses `calibratedProb` helper which prefers per-source isotonic
@@ -1259,7 +1294,7 @@ function genHtFt(ctx: MatchContext): EnginePrediction {
     if (inferred.length === 0) {
       return stub("htft", "X/X");
     }
-    const r = weightedMode(inferred);
+    const r = weightedMode(inferred, { singleSourceDefaultProb: 0.6 });
     const prob = clampProb(r.probability * 0.55); // HT/FT is harder than 1X2
     return {
       market: "htft",
@@ -1274,7 +1309,7 @@ function genHtFt(ctx: MatchContext): EnginePrediction {
       sources: r.sources,
     };
   }
-  const r = weightedMode(picks);
+  const r = weightedMode(picks, { singleSourceDefaultProb: 0.6 });
   const prob = clampProb(r.probability * 0.6);
   return {
     market: "htft",
@@ -1293,12 +1328,24 @@ function genHtFt(ctx: MatchContext): EnginePrediction {
 function genBtts(ctx: MatchContext): EnginePrediction {
   const picks: SourcePick[] = ctx.rawPredictions
     .filter((r) => r.prediction.btts)
-    .map((r) => ({
-      sourceId: r.sourceId,
-      sourceName: r.sourceName,
-      weight: r.weight,
-      pick: r.prediction.btts as string,
-    }));
+    .map((r) => {
+      // Derive the source's stated probability for the picked outcome.
+      // ESPN exposes probabilities.bttsYes; other sources may not, in which
+      // case pickProbability stays undefined and weightedMode falls back to
+      // bestWeight/totalWeight.
+      const pYes = r.prediction.probabilities?.bttsYes as number | undefined;
+      const pick = r.prediction.btts as string;
+      const pickProbability = pYes !== undefined
+        ? (pick === "yes" ? pYes : 1 - pYes)
+        : undefined;
+      return {
+        sourceId: r.sourceId,
+        sourceName: r.sourceName,
+        weight: r.weight,
+        pick,
+        pickProbability,
+      };
+    });
 
   // ── A1: Goal-model prior ───────────────────────────────────────────────────
   // If we have a goal model fit, derive BTTS probability from (λ_h, λ_a)
@@ -1491,12 +1538,35 @@ function genWinBtts(ctx: MatchContext): EnginePrediction {
 function genOu(ctx: MatchContext, market: "ou15" | "ou25" | "ou35", line: number): EnginePrediction {
   const picks: SourcePick[] = ctx.rawPredictions
     .filter((r) => r.prediction[market])
-    .map((r) => ({
-      sourceId: r.sourceId,
-      sourceName: r.sourceName,
-      weight: r.weight,
-      pick: r.prediction[market] as string,
-    }));
+    .map((r) => {
+      // Derive source-stated probability for the picked outcome.
+      // ESPN exposes over25/under25, over15, over35 in probabilities.
+      const probs = r.prediction.probabilities;
+      let pickProbability: number | undefined;
+      if (probs) {
+        if (market === "ou25") {
+          const o = probs.over25;
+          const u = probs.under25 ?? (o !== undefined ? 1 - o : undefined);
+          const pick = r.prediction[market] as string;
+          pickProbability = pick === "over" ? o : u;
+        } else if (market === "ou15") {
+          const o = probs.over15;
+          const pick = r.prediction[market] as string;
+          if (o !== undefined) pickProbability = pick === "over" ? o : 1 - o;
+        } else if (market === "ou35") {
+          const o = probs.over35;
+          const pick = r.prediction[market] as string;
+          if (o !== undefined) pickProbability = pick === "over" ? o : 1 - o;
+        }
+      }
+      return {
+        sourceId: r.sourceId,
+        sourceName: r.sourceName,
+        weight: r.weight,
+        pick: r.prediction[market] as string,
+        pickProbability,
+      };
+    });
 
   // ── A1: Goal-model prior for O/U ───────────────────────────────────────────
   // If we have a goal model fit, derive P(over) from (λ_h + λ_a) instead of
@@ -1609,7 +1679,10 @@ function genAsianHandicap(ctx: MatchContext): EnginePrediction {
   if (picks.length === 0) {
     return stub("asian_handicap", `${ctx.homeTeam} -0.5`, 0.5);
   }
-  const r = weightedMode(picks);
+  // AH line is set by the bookmaker to balance, so a single source's pick is
+  // a lean — not a strong signal. Default to 0.55 (mild lean) when the source
+  // doesn't expose a per-pick probability.
+  const r = weightedMode(picks, { singleSourceDefaultProb: 0.55 });
   // AH base rate ~ 50/50 (line is set to balance)
   const prob = clampProb(blendWithPrior(r.probability, picks.length, 0.5));
   return {
@@ -1638,7 +1711,7 @@ function genCornersOu(ctx: MatchContext): EnginePrediction {
   if (picks.length === 0) {
     return stub("corners_ou", "over 9.5", 0.55);
   }
-  const r = weightedMode(picks);
+  const r = weightedMode(picks, { singleSourceDefaultProb: 0.6 });
   // Corners O/U ~ 50/50 on the chosen line
   const isOver = r.selection.toLowerCase().startsWith("over");
   const prior = isOver ? 0.55 : 0.45;
@@ -1675,7 +1748,7 @@ function genCornersFirst(ctx: MatchContext): EnginePrediction {
   if (picks.length === 0) {
     return stub("corners_first", `${ctx.homeTeam} first to 5 corners`, 0.5);
   }
-  const r = weightedMode(picks);
+  const r = weightedMode(picks, { singleSourceDefaultProb: 0.6 });
   // First-to-corners is fairly balanced (slight edge to favorite)
   const prob = clampProb(blendWithPrior(r.probability * 0.85, picks.length, 0.5));
   return {
@@ -1704,7 +1777,7 @@ function genCardsOu(ctx: MatchContext): EnginePrediction {
   if (picks.length === 0) {
     return stub("cards_ou", "over 4.5", 0.5);
   }
-  const r = weightedMode(picks);
+  const r = weightedMode(picks, { singleSourceDefaultProb: 0.55 });
   const isOver = r.selection.toLowerCase().startsWith("over");
   const prior = isOver ? 0.5 : 0.5;
   const prob = clampProb(blendWithPrior(r.probability, picks.length, prior));
