@@ -1,0 +1,175 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
+import { CheckCircle2, XCircle, Clock, Trophy, Info } from "lucide-react";
+
+type Leg = {
+  matchId: string;
+  match: string;
+  league: string;
+  kickoff: string;
+  market: string;
+  selection: string;
+  label: string;
+  odds: number;
+  winChance: number;
+  result: "won" | "lost" | "pending";
+  score: string | null;
+};
+type Parlay = {
+  id: string;
+  name: string;
+  description: string;
+  legs: Leg[];
+  combinedOdds: number;
+  winChance: number;
+  status: "won" | "lost" | "pending";
+};
+type Resp = {
+  ok: boolean;
+  error?: string;
+  parlays: Parlay[];
+  poolSize: number;
+  note: string | null;
+  record: Record<string, { won: number; lost: number; pending: number }>;
+};
+
+const MARKET_SHORT: Record<string, string> = {
+  "1x2": "1X2",
+  double_chance: "Double chance",
+  ou25: "Goals O/U 2.5",
+};
+
+function StatusPill({ status }: { status: "won" | "lost" | "pending" }) {
+  return (
+    <span className={cn(
+      "inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded",
+      status === "won" && "bg-emerald-500 text-white",
+      status === "lost" && "bg-rose-500 text-white",
+      status === "pending" && "bg-muted text-muted-foreground",
+    )}>
+      {status === "won" ? <CheckCircle2 className="h-3 w-3" /> : status === "lost" ? <XCircle className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
+      {status === "pending" ? "Open" : status}
+    </span>
+  );
+}
+
+export function DailyParlays({ date }: { date: string }) {
+  const q = useQuery<Resp>({
+    queryKey: ["daily-parlays", date],
+    queryFn: async () => {
+      const r = await fetch(`/api/daily-parlays?date=${date}`);
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      return j as Resp;
+    },
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+  });
+
+  if (q.isLoading) {
+    return (
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-56 rounded-lg" />)}
+      </div>
+    );
+  }
+  if (q.isError || !q.data) {
+    return (
+      <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">
+        Failed to load parlays{q.error instanceof Error ? ` (${q.error.message})` : ""}.
+      </CardContent></Card>
+    );
+  }
+
+  const { parlays, note, record } = q.data;
+  return (
+    <div className="space-y-3">
+      <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground flex gap-2">
+        <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+        <div>
+          Built every day from the picks most likely to win, using only markets with real bookmaker prices
+          (1X2, double chance, goals over/under 2.5) and one pick per match. <b>Win chance</b> blends our model
+          with the bookmaker&apos;s odds. A parlay wins only if every pick wins — these are the safest combinations,
+          not guaranteed winners.
+          {note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{note}</span> : null}
+        </div>
+      </div>
+
+      {parlays.length === 0 ? (
+        <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">
+          {note ?? "No parlays for this date."}
+        </CardContent></Card>
+      ) : (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {parlays.map((p) => {
+            const rec = record[p.name];
+            return (
+              <Card key={p.id} className={cn(
+                p.status === "won" && "border-emerald-500/60",
+                p.status === "lost" && "border-rose-500/40",
+              )}>
+                <CardHeader className="pb-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <CardTitle className="text-sm flex items-center gap-1.5">
+                      <Trophy className="h-4 w-4 text-amber-500" /> {p.name}
+                    </CardTitle>
+                    <StatusPill status={p.status} />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{p.description}</p>
+                  <div className="flex items-center gap-4 pt-1">
+                    <div>
+                      <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Total odds</div>
+                      <div className="text-lg font-bold font-mono tabular-nums">{p.combinedOdds.toFixed(2)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Win chance</div>
+                      <div className="text-lg font-bold tabular-nums">{Math.round(p.winChance * 100)}%</div>
+                    </div>
+                    {rec && (rec.won + rec.lost) > 0 && (
+                      <div title="Results of this parlay over the last 14 days">
+                        <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Last 14 days</div>
+                        <div className="text-sm font-semibold tabular-nums">
+                          <span className="text-emerald-500">{rec.won}W</span>
+                          <span className="text-muted-foreground"> / </span>
+                          <span className="text-rose-500">{rec.lost}L</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-1.5">
+                  {p.legs.map((l, i) => (
+                    <div key={l.matchId + l.market} className="rounded-md border border-border/50 px-2 py-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                        <span className="truncate">{i + 1}. {l.kickoff} · {l.league}</span>
+                        {l.result !== "pending" ? (
+                          <span className={cn("font-bold uppercase", l.result === "won" ? "text-emerald-500" : "text-rose-500")}>
+                            {l.result}{l.score ? ` ${l.score}` : ""}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="text-xs font-medium truncate">{l.match}</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs">
+                          <span className="text-muted-foreground">{MARKET_SHORT[l.market] ?? l.market}: </span>
+                          <span className="font-semibold">{l.label}</span>
+                        </span>
+                        <span className="text-xs font-mono tabular-nums shrink-0">
+                          {l.odds.toFixed(2)} · <span className="text-muted-foreground">{Math.round(l.winChance * 100)}%</span>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -66,7 +66,7 @@ export function clvColor(clv: number | null | undefined): string {
 
 export function marketLabel(market: string): string {
   const labels: Record<string, string> = {
-    "1x2": "Match Result (1X2)",
+    "1x2": "1X2 — Match result",
     htft: "Half-time / Full-time",
     btts: "Both Teams to Score",
     win_btts: "Win + BTTS",
@@ -79,7 +79,7 @@ export function marketLabel(market: string): string {
     cards_ou: "Cards Over/Under",
     correct_score: "Correct Score",
     bet_builder: "Bet Builder",
-    double_chance: "Double Chance",
+    double_chance: "Double chance (1X / X2 / 12)",
     dnb: "Draw No Bet",
   };
   return labels[market] ?? market;
@@ -87,9 +87,9 @@ export function marketLabel(market: string): string {
 
 export function selectionLabel(market: string, selection: string): string {
   if (market === "1x2") {
-    if (selection === "1") return "Home Win";
-    if (selection === "X") return "Draw";
-    if (selection === "2") return "Away Win";
+    if (selection === "1") return "1 (Home win)";
+    if (selection === "X") return "X (Draw)";
+    if (selection === "2") return "2 (Away win)";
   }
   if (market === "btts") {
     return selection === "yes" ? "Yes — Both Score" : "No — Not Both";
@@ -100,9 +100,9 @@ export function selectionLabel(market: string, selection: string): string {
     return selection;
   }
   if (market === "double_chance") {
-    if (selection === "1X") return "Home Win or Draw";
-    if (selection === "X2") return "Draw or Away Win";
-    if (selection === "12") return "Home Win or Away Win";
+    if (selection === "1X") return "1X (Home or draw)";
+    if (selection === "X2") return "X2 (Draw or away)";
+    if (selection === "12") return "12 (Home or away)";
   }
   // Over/Under: the market title no longer says "Over", so spell out the side
   // and line ("under" → "Under 2.5") — previously it read "Over 2.5 Goals: under".

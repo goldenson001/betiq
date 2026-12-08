@@ -42,6 +42,8 @@ import { PickCard } from "@/components/dashboard/pick-card";
 import { PickListSkeleton, PickTabEmpty } from "@/components/dashboard/pick-list-skeleton";
 import { WonParlaysHistory } from "@/components/dashboard/won-parlays-history";
 import { ParlayHistorySummary } from "@/components/dashboard/parlay-history-summary";
+import { DailyParlays } from "@/components/dashboard/daily-parlays";
+import { PickGuide } from "@/components/dashboard/pick-guide";
 import { BetRecords } from "@/components/dashboard/bet-records";
 import { PaperTradingPanel } from "@/components/dashboard/paper-trading-panel";
 import {
@@ -875,6 +877,9 @@ export default function Home() {
               <TabsTrigger value="matches" className="gap-1.5 text-xs sm:text-sm">
                 <Calendar className="h-3.5 w-3.5" /> Matches
               </TabsTrigger>
+              <TabsTrigger value="daily-parlays" className="gap-1.5 text-xs sm:text-sm">
+                <Trophy className="h-3.5 w-3.5" /> Parlays
+              </TabsTrigger>
               <TabsTrigger value="safe-high-odds" className="gap-1.5 text-xs sm:text-sm">
                 <TrendingUp className="h-3.5 w-3.5" /> Safe High-Odds
               </TabsTrigger>
@@ -918,6 +923,7 @@ export default function Home() {
 
           {/* Matches tab */}
           <TabsContent value="matches" className="space-y-4 mt-4">
+            <PickGuide />
             {/* League filter */}
             <div className="flex items-center gap-2 flex-wrap">
               <Input
@@ -1017,7 +1023,13 @@ export default function Home() {
             )}
           </TabsContent>
 
-          {/* Parlays tab removed: the v3.1 parlay builder has not produced a
+          {/* Daily parlays — built from the strongest picks with real prices
+              (lib/daily-parlays). Separate from the old parlay builder. */}
+          <TabsContent value="daily-parlays" className="space-y-4 mt-4">
+            <DailyParlays date={date} />
+          </TabsContent>
+
+          {/* Old Parlays tab removed: the v3.1 parlay builder has not produced a
               single parlay since August, and the tier history showed broken
               P&L (wins returned €0). The parlay code is kept for a rebuild. */}
 
