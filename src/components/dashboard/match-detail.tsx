@@ -57,19 +57,8 @@ interface Props {
 }
 
 const MARKET_ORDER = [
-  "1x2",
-  "htft",
-  "btts",
-  "win_btts",
-  "ou15",
-  "ou25",
-  "ou35",
-  "asian_handicap",
-  "corners_ou",
-  "corners_first",
-  "cards_ou",
-  "correct_score",
-  "bet_builder",
+  "1x2", "double_chance", "dnb", "ou25", "ou15", "ou35", "btts", "asian_handicap",
+  "htft", "correct_score", "win_btts", "corners_ou", "cards_ou", "corners_first", "bet_builder",
 ];
 
 interface H2HMatch {
