@@ -194,8 +194,13 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
           </div>
         )}
         <div className="text-right">
-          <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">Odds</div>
-          <div className="text-xs sm:text-sm font-mono font-semibold tabular-nums">
+          <div
+            className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none"
+            title={p.bestBook ? `Bookmaker price (${p.bestBook})` : "No bookmaker price found — odds estimated from our probability"}
+          >
+            {p.bestBook ? "Odds" : "Est. odds"}
+          </div>
+          <div className={cn("text-xs sm:text-sm font-mono font-semibold tabular-nums", !p.bestBook && "text-muted-foreground")}>
             {formatOdds(p.bookOdds)}
           </div>
         </div>
