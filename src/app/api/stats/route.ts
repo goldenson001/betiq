@@ -3,7 +3,7 @@
  * Returns quick dashboard stats: counts, top picks, value bets, source health.
  * Query: date=YYYY-MM-DD (default: today Brussels)
  */
-import { oddsView } from "@/lib/odds/real-odds";
+import { getOutcomeModel, predView } from "@/lib/learning/outcome-model";
 import { dedupeForDisplay } from "@/lib/dedupe-view";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -14,6 +14,8 @@ import { isSafeHighOddsPick } from "@/lib/prediction/safe-high-odds";
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const date = searchParams.get("date") ?? brusselsDateString();
+  // Self-learning correction (lib/learning/outcome-model) — never blocks the page.
+  const model = await getOutcomeModel();
 
   const [allMatches, allPredictions, parlays, sources, scrapeLogs] = await Promise.all([
     db.match.findMany({ where: { matchDate: date }, include: { league: true } }),
@@ -229,7 +231,7 @@ export async function GET(req: NextRequest) {
       recommendedStake: p.recommendedStake,
       clv: p.clv,
       // Real bookmaker odds where they exist (display only — DB unchanged).
-      ...oddsView(p, p.match),
+      ...predView(p, p.match, model),
     })),
     valueBets: valueBets.map((p) => ({
       id: p.id,
@@ -250,7 +252,7 @@ export async function GET(req: NextRequest) {
       recommendedStake: p.recommendedStake,
       clv: p.clv,
       // Real bookmaker odds where they exist (display only — DB unchanged).
-      ...oddsView(p, p.match),
+      ...predView(p, p.match, model),
     })),
     safePicks: safePicks.map((p) => ({
       id: p.id,
@@ -269,7 +271,7 @@ export async function GET(req: NextRequest) {
       recommendedStake: p.recommendedStake,
       clv: p.clv,
       // Real bookmaker odds where they exist (display only — DB unchanged).
-      ...oddsView(p, p.match),
+      ...predView(p, p.match, model),
     })),
     safeHighOddsPicks: safeHighOddsPicks.map((p) => ({
       id: p.id,
@@ -289,7 +291,7 @@ export async function GET(req: NextRequest) {
       recommendedStake: p.recommendedStake,
       clv: p.clv,
       // Real bookmaker odds where they exist (display only — DB unchanged).
-      ...oddsView(p, p.match),
+      ...predView(p, p.match, model),
     })),
     sources: sources.map((s) => ({
       name: s.name,

@@ -11,14 +11,17 @@
  *   - Goals over/under 2.5             — odds from Match.bestBookOddsJson
  * (Other markets on the site use estimated odds, so they are left out.)
  *
- * Each leg's win chance = half the model's probability + half the
- * bookmaker's (margin-free) probability. The model alone is poorly
- * calibrated (Brier 0.30), the market is the strongest single predictor.
+ * Each leg's win chance = the self-learning model's probability
+ * (lib/learning/outcome-model, trained on every graded pick) for markets
+ * where it has beaten the raw engine on unseen results; otherwise half the
+ * engine's probability + half the bookmaker's (margin-free) probability.
  *
  * Deterministic: the same date always gives the same parlays (predictions
  * are immutable once the day's pipeline has run), so results can be
  * tracked honestly over time.
  */
+
+import { learnedProbability, type OutcomeModel } from "@/lib/learning/outcome-model";
 
 export type DPMatch = {
   id: string;
@@ -32,6 +35,7 @@ export type DPMatch = {
   awayScore: number | null;
   oddsJson: string | null;
   bestBookOddsJson: string | null;
+  leagueId?: string | null;
   league?: { name: string } | null;
   predictions: { market: string; selection: string; probability: number; coverage: string }[];
 };
@@ -48,6 +52,8 @@ export type DPLeg = {
   modelProb: number;
   marketProb: number;
   winChance: number;
+  /** True when winChance comes from the self-learning model. */
+  learned?: boolean;
   /** "bookmaker" = a real bookmaker price; "from-1x2" = double chance priced from the real 1X2 prices. */
   priceSource: "bookmaker" | "from-1x2";
   /** Where the price came from, e.g. "the-odds-api (best of 10+ books)" or "espn". */
@@ -84,7 +90,7 @@ function outcome(leg: { market: string; selection: string }, m: DPMatch): "won" 
 }
 
 /** All usable legs for one match (real-priced markets only). */
-function legsForMatch(m: DPMatch): DPLeg[] {
+function legsForMatch(m: DPMatch, model?: OutcomeModel | null): DPLeg[] {
   const out: DPLeg[] = [];
   const odds = parse(m.oddsJson);
   const best = parse(m.bestBookOddsJson);
@@ -162,7 +168,10 @@ function legsForMatch(m: DPMatch): DPLeg[] {
   }
 
   const score = m.homeScore !== null && m.awayScore !== null ? `${m.homeScore}-${m.awayScore}` : null;
-  return out.map(l => ({ ...l, score }));
+  return out.map(l => {
+    const lp = learnedProbability(model, { market: l.market, selection: l.selection, probability: l.modelProb }, m);
+    return lp === null ? { ...l, score } : { ...l, score, winChance: lp, learned: true };
+  });
 }
 
 function makeParlay(id: string, name: string, description: string, legs: DPLeg[]): DPParlay {
@@ -177,8 +186,8 @@ function makeParlay(id: string, name: string, description: string, legs: DPLeg[]
  * Build the day's parlays. Always returns parlays when at least two matches
  * have a usable leg: the odds floor is relaxed step by step if needed.
  */
-export function buildDailyParlays(date: string, matches: DPMatch[]): { parlays: DPParlay[]; poolSize: number; note: string | null } {
-  const all = matches.flatMap(legsForMatch);
+export function buildDailyParlays(date: string, matches: DPMatch[], model?: OutcomeModel | null): { parlays: DPParlay[]; poolSize: number; note: string | null } {
+  const all = matches.flatMap(m => legsForMatch(m, model));
 
   let pool: DPLeg[] = [];
   let note: string | null = null;

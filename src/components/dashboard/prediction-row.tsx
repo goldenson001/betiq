@@ -44,6 +44,12 @@ export interface PredictionView {
   bestBook?: string | null;
   /** Where the shown odds come from (set by lib/odds/real-odds in the API). */
   oddsSource?: "bookmaker" | "from-1x2" | "estimated";
+  /** Win probability after the self-learning correction (null = no correction for this market yet). */
+  learnedProb?: number | null;
+  /** Edge using the learned probability and the odds shown. */
+  learnedEdge?: number | null;
+  /** How far the learning model trusts this market, from its record on unseen results. */
+  trust?: "high" | "medium" | "low" | "learning";
   /** Number of books compared to find this price. */
   booksShopped?: number;
   /** Edge gained vs the median-book price (line-shopping value, as a fraction). */
@@ -92,6 +98,11 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
   const evPerUnit = p.bookOdds && p.bookOdds > 1 ? p.probability * p.bookOdds - 1 : null;
   // Estimated = no real bookmaker price behind the odds shown.
   const estimated = p.oddsSource ? p.oddsSource === "estimated" : !p.bestBook;
+  // Self-learning layer (lib/learning/outcome-model)
+  const hasLearned = p.learnedProb !== undefined && p.learnedProb !== null;
+  const trusted = p.trust === "high" || p.trust === "medium";
+  const aiValue = hasLearned && trusted && !estimated && (p.learnedEdge ?? 0) >= 0.03;
+  const aiCaution = hasLearned && p.learnedProb! < p.probability - 0.1;
   return (
     <div
       className={cn(
@@ -154,6 +165,22 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
             >
               ★ {p.bestBook}{booksShopped > 1 ? ` ×${booksShopped}` : ""}
               {shopSavingsPct > 0.001 ? ` +${(shopSavingsPct * 100).toFixed(1)}%` : ""}
+            </span>
+          )}
+          {aiValue && (
+            <span
+              className="text-[9px] font-bold uppercase tracking-wider text-violet-950 bg-violet-300 px-1 py-0.5 rounded"
+              title={`After learning from past results this pick still shows +${((p.learnedEdge ?? 0) * 100).toFixed(1)}% value at the odds shown`}
+            >
+              AI VALUE
+            </span>
+          )}
+          {aiCaution && (
+            <span
+              className="text-[9px] font-bold uppercase tracking-wider text-orange-950 bg-orange-300 px-1 py-0.5 rounded"
+              title={`Past results show picks like this win less often than claimed: ${Math.round(p.probability * 100)}% claimed, about ${Math.round(p.learnedProb! * 100)}% in reality`}
+            >
+              AI CAUTION
             </span>
           )}
           {p.evaluated && p.correct !== null && p.correct !== undefined && (
@@ -223,6 +250,20 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
               : "—"}
           </div>
         </div>
+        {hasLearned && (
+          <div
+            className="text-right w-9"
+            title={`Win chance after the self-learning correction (engine said ${Math.round(p.probability * 100)}%). Trust in this market: ${p.trust ?? "learning"}.`}
+          >
+            <div className="text-[9px] uppercase tracking-wider text-violet-500 leading-none">AI</div>
+            <div className={cn(
+              "text-xs sm:text-sm font-bold tabular-nums leading-tight",
+              p.learnedProb! >= 0.7 ? "text-emerald-500" : p.learnedProb! >= 0.5 ? "text-foreground" : "text-muted-foreground"
+            )}>
+              {Math.round(p.learnedProb! * 100)}%
+            </div>
+          </div>
+        )}
         <div className="text-right w-9">
           <div className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none">Conf.</div>
           <div className={cn("text-xs sm:text-sm font-bold tabular-nums leading-tight", confidenceColor(p.confidence))}>

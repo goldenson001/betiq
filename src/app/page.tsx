@@ -86,6 +86,9 @@ interface MatchesResponse {
         bookOdds: number | null;
   bestBook?: string | null;
   oddsSource?: "bookmaker" | "from-1x2" | "estimated";
+  learnedProb?: number | null;
+  learnedEdge?: number | null;
+  trust?: "high" | "medium" | "low" | "learning";
         edge: number | null;
         isTopPick: boolean;
         isValueBet: boolean;
@@ -205,6 +208,9 @@ interface StatsResponse {
     bookOdds: number | null;
   bestBook?: string | null;
   oddsSource?: "bookmaker" | "from-1x2" | "estimated";
+  learnedProb?: number | null;
+  learnedEdge?: number | null;
+  trust?: "high" | "medium" | "low" | "learning";
     edge: number | null;
     isSafePick?: boolean;
     isSafeHighOdds?: boolean;
@@ -224,6 +230,9 @@ interface StatsResponse {
     bookOdds: number | null;
   bestBook?: string | null;
   oddsSource?: "bookmaker" | "from-1x2" | "estimated";
+  learnedProb?: number | null;
+  learnedEdge?: number | null;
+  trust?: "high" | "medium" | "low" | "learning";
     edge: number | null;
     isSafePick?: boolean;
     isSafeHighOdds?: boolean;
@@ -245,6 +254,9 @@ interface StatsResponse {
     bookOdds: number | null;
   bestBook?: string | null;
   oddsSource?: "bookmaker" | "from-1x2" | "estimated";
+  learnedProb?: number | null;
+  learnedEdge?: number | null;
+  trust?: "high" | "medium" | "low" | "learning";
     edge: number | null;
     isSafePick?: boolean;
     isTopPick?: boolean;
@@ -264,6 +276,9 @@ interface StatsResponse {
     bookOdds: number | null;
   bestBook?: string | null;
   oddsSource?: "bookmaker" | "from-1x2" | "estimated";
+  learnedProb?: number | null;
+  learnedEdge?: number | null;
+  trust?: "high" | "medium" | "low" | "learning";
     edge: number | null;
     isSafePick?: boolean;
     isSafeHighOdds?: boolean;
@@ -1083,6 +1098,9 @@ export default function Home() {
                       clv: v.clv,
                       bestBook: v.bestBook,
                       oddsSource: v.oddsSource,
+                      learnedProb: v.learnedProb,
+                      learnedEdge: v.learnedEdge,
+                      trust: v.trust,
                     }}
                   />
                 ))}
@@ -1149,6 +1167,9 @@ export default function Home() {
                         clv: v.clv,
                         bestBook: v.bestBook,
                         oddsSource: v.oddsSource,
+                        learnedProb: v.learnedProb,
+                        learnedEdge: v.learnedEdge,
+                        trust: v.trust,
                       }}
                     />
                   );
@@ -1218,6 +1239,9 @@ export default function Home() {
                         clv: v.clv,
                         bestBook: v.bestBook,
                         oddsSource: v.oddsSource,
+                        learnedProb: v.learnedProb,
+                        learnedEdge: v.learnedEdge,
+                        trust: v.trust,
                       }}
                     />
                   );
