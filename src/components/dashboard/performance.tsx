@@ -229,13 +229,6 @@ export function PerformanceDashboard({
           icon={TrendingUp}
           trend={aggregates.aggregateRoi >= 0 ? "up" : "down"}
         />
-        <StatCard
-          label="Parlay Win Rate"
-          value={`${parlayWinRatePct}%`}
-          delta={`${aggregates.parlaysWon}/${aggregates.parlaysMade} parlays`}
-          icon={Trophy}
-          trend={aggregates.parlayWinRate >= 0.3 ? "up" : "down"}
-        />
       </div>
 
       {/* Advanced ML metrics — CLV, Staking ROI, Brier */}
@@ -429,13 +422,16 @@ export function PerformanceDashboard({
             <CardTitle className="text-base">Source Performance</CardTitle>
           </CardHeader>
           <CardContent>
-            {sources.length === 0 ? (
+            {/* Only sources that have actually produced predictions — the old
+                scrapers (PredictZ, Forebet, FlashScore…) are disabled and
+                always showed 0. */}
+            {sources.filter((s) => s.totalPredictions > 0).length === 0 ? (
               <div className="h-48 flex items-center justify-center text-sm text-muted-foreground italic">
                 No sources initialized yet
               </div>
             ) : (
               <div className="space-y-2">
-                {sources.map((s) => (
+                {sources.filter((s) => s.totalPredictions > 0).map((s) => (
                   <div
                     key={s.id}
                     className="flex items-center gap-3 py-2 px-3 rounded-md border border-border/50"

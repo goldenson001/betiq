@@ -31,9 +31,7 @@ import { scrapeFootballData } from "./football-data";
 import { scrapeTheOddsApi } from "./the-odds-api";
 // ── NEW: 5 truly-free no-auth sources (Task D) ──────────────────────────────
 import { scrapeOpenFootball } from "./openfootball";
-import { scrapeClubElo } from "./clubelo";
 import { scrapeOpenLigaDb } from "./openligadb";
-import { scrapeUnderstat } from "./understat";
 import { dedupeMatches, type DedupeResult } from "./dedupe";
 
 interface SourceDef {
@@ -80,20 +78,9 @@ const SOURCES: SourceDef[] = [
     scrape: scrapeFootballData,
   },
   // ── NEW (Task D): 4 truly-free no-auth sources ────────────────────────────
-  {
-    name: "understat",
-    displayName: "understat.com",
-    url: "https://understat.com",
-    providesFixtures: true, // xG data + per-match forecast
-    scrape: scrapeUnderstat,
-  },
-  {
-    name: "clubelo",
-    displayName: "ClubElo",
-    url: "http://api.clubelo.com",
-    providesFixtures: false, // TeamRating sync only — no per-match predictions
-    scrape: scrapeClubElo,
-  },
+  // understat.com and ClubElo were removed: both failed on every run
+  // ("fetch failed" / "No understat matches") and contributed 0 predictions.
+  // Their Source rows are disabled automatically by ensureSources() below.
   {
     name: "openfootball",
     displayName: "openfootball/football.json",

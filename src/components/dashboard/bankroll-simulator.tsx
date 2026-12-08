@@ -160,17 +160,8 @@ export function BankrollSimulator({
 
         {/* Outputs */}
         <div className="grid grid-cols-2 gap-2 text-xs">
-          <div className="rounded-md bg-muted/40 p-2">
-            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">
-              Today&apos;s Stake
-            </div>
-            <div className="font-bold text-sm tabular-nums">
-              €{stats.todayStakeEur.toFixed(2)}
-            </div>
-            <div className="text-[10px] text-muted-foreground">
-              {((stats.todayStakeEur / bankroll) * 100).toFixed(1)}% of bankroll
-            </div>
-          </div>
+          {/* "Today's Stake" removed — it depended on the parlay stakes, which
+              have not been produced since August, so it always showed €0. */}
           <div className="rounded-md bg-muted/40 p-2">
             <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">
               Projected Daily P&L
