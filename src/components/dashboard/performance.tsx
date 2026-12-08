@@ -19,6 +19,7 @@ import {
 import { TrendingUp, TrendingDown, Target, Trophy, Activity } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LearningPanel } from "./learning-panel";
+import { marketLabel } from "@/lib/dashboard/format";
 
 export interface SnapshotView {
   date: string;
@@ -196,14 +197,27 @@ export function PerformanceDashboard({
       winRate: v.total > 0 ? v.correct / v.total : 0,
     }))
     .sort((a, b) => b.winRate - a.winRate)
-    .filter((m) => m.total >= 1);
+    .filter((m) => m.total >= 1)
+    .map((m) => ({ ...m, label: marketLabel(m.market) }));
 
-  const chartData = snapshots.map((s) => ({
-    date: s.date.slice(5), // MM-DD
-    winRate: s.winRate,
-    roi: s.roi,
-    parlayRoi: s.parlayRoi,
-  }));
+  // Running totals, so one small day can't throw the chart off (a single
+  // won accumulator used to show as a +400% spike).
+  let cumBets = 0, cumProfit = 0, cumParlays = 0, cumParlayProfit = 0, cumPicks = 0, cumCorrect = 0;
+  const chartData = snapshots.map((s) => {
+    const x = s as SnapshotView & { pricedBets?: number; pricedProfit?: number; parlayProfit?: number };
+    cumPicks += s.totalPredictions;
+    cumCorrect += s.correctPredictions;
+    cumBets += x.pricedBets ?? 0;
+    cumProfit += x.pricedProfit ?? 0;
+    cumParlays += s.parlaysMade;
+    cumParlayProfit += x.parlayProfit ?? 0;
+    return {
+      date: s.date.slice(5), // MM-DD
+      winRate: cumPicks ? cumCorrect / cumPicks : 0,
+      roi: cumBets ? cumProfit / cumBets : s.roi,
+      parlayRoi: cumParlays ? cumParlayProfit / cumParlays : 0,
+    };
+  });
 
   return (
     <div className="space-y-5">
@@ -219,14 +233,14 @@ export function PerformanceDashboard({
         <StatCard
           label="Aggregate Win Rate"
           value={`${winRatePct}%`}
-          delta={snapshots.length > 0 ? `${snapshots.length} days tracked` : "Awaiting data"}
+          delta={snapshots.length > 0 ? `${snapshots.length} match days · live from graded picks` : "Awaiting data"}
           icon={Target}
           trend={aggregates.aggregateWinRate >= 0.5 ? "up" : "down"}
         />
         <StatCard
           label="ROI (flat 1u)"
           value={`${roiPct}%`}
-          delta={aggregates.aggregateRoi >= 0 ? "Profitable" : "Below breakeven"}
+          delta={aggregates.aggregateRoi >= 0 ? "Profitable · real bookmaker prices only" : "Below breakeven · real bookmaker prices only"}
           icon={TrendingUp}
           trend={aggregates.aggregateRoi >= 0 ? "up" : "down"}
         />
@@ -298,7 +312,7 @@ export function PerformanceDashboard({
       {/* Win rate & ROI trend */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Win Rate & ROI Trend</CardTitle>
+          <CardTitle className="text-base">Win Rate &amp; ROI — running total</CardTitle>
         </CardHeader>
         <CardContent>
           {chartData.length === 0 ? (
@@ -383,10 +397,10 @@ export function PerformanceDashboard({
                   />
                   <YAxis
                     type="category"
-                    dataKey="market"
+                    dataKey="label"
                     tick={{ fontSize: 10 }}
                     stroke="var(--muted-foreground)"
-                    width={110}
+                    width={150}
                   />
                   <Tooltip
                     contentStyle={{
@@ -395,7 +409,8 @@ export function PerformanceDashboard({
                       borderRadius: "0.5rem",
                       fontSize: "12px",
                     }}
-                    formatter={(v: number) => `${(v * 100).toFixed(1)}%`}
+                    formatter={(v: number, _n: string, item: { payload?: { correct: number; total: number } }) =>
+                      `${(v * 100).toFixed(1)}%${item?.payload ? ` (${item.payload.correct}/${item.payload.total})` : ""}`}
                   />
                   <Bar dataKey="winRate" radius={[0, 4, 4, 0]}>
                     {marketStats.map((m) => (

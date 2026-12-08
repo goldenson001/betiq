@@ -185,6 +185,10 @@ function makeParlay(id: string, name: string, description: string, legs: DPLeg[]
 /**
  * Build the day's parlays. Always returns parlays when at least two matches
  * have a usable leg: the odds floor is relaxed step by step if needed.
+ *
+ * Every match is used in ONE parlay only, so a single bad result can't sink
+ * several parlays at once: the Double takes the 2 strongest picks, the Treble
+ * the next 3, and the Accumulator is built from the picks that are left.
  */
 export function buildDailyParlays(date: string, matches: DPMatch[], model?: OutcomeModel | null): { parlays: DPParlay[]; poolSize: number; note: string | null } {
   const all = matches.flatMap(m => legsForMatch(m, model));
@@ -202,24 +206,29 @@ export function buildDailyParlays(date: string, matches: DPMatch[], model?: Outc
       if (!cur || score(l) > score(cur)) best.set(l.matchId, l);
     }
     pool = [...best.values()].sort((a, b) => b.winChance - a.winChance || b.odds - a.odds);
-    if (pool.length >= 3) break;
-    note = "Few matches today — lower-priced legs were allowed so a parlay could still be built.";
+    // 8 different matches are needed for all three parlays (2 + 3 + 3).
+    if (pool.length >= 8) break;
+    if (minOdds > 1.01) note = "Few matches today — lower-priced legs were allowed so more parlays could be built.";
   }
 
   const parlays: DPParlay[] = [];
   const tag = date.replace(/-/g, "");
-  if (pool.length >= 2) {
+  // Hand out matches in order of strength; each match goes to one parlay only.
+  let next = 0;
+  if (pool.length - next >= 2) {
     parlays.push(makeParlay(`dp-${tag}-double`, "Banker Double",
-      "The 2 picks most likely to win today.", pool.slice(0, 2)));
+      "The 2 picks most likely to win today.", pool.slice(next, next + 2)));
+    next += 2;
   }
-  if (pool.length >= 3) {
+  if (pool.length - next >= 3) {
     parlays.push(makeParlay(`dp-${tag}-treble`, "Safe Treble",
-      "The 3 picks most likely to win today.", pool.slice(0, 3)));
+      "The next 3 strongest picks — different matches from the Double.", pool.slice(next, next + 3)));
+    next += 3;
   }
-  if (pool.length >= 4) {
+  if (pool.length - next >= 3) {
     const legs: DPLeg[] = [];
     let odds = 1;
-    for (const l of pool) {
+    for (const l of pool.slice(next)) {
       legs.push(l);
       odds *= l.odds;
       if (legs.length >= 3 && odds >= 5) break;
@@ -227,9 +236,10 @@ export function buildDailyParlays(date: string, matches: DPMatch[], model?: Outc
     }
     if (odds >= 3) {
       parlays.push(makeParlay(`dp-${tag}-acca`, "Odds-5 Accumulator",
-        "Today's strongest picks, added in order until the combined odds reach about 5.", legs));
+        "The strongest remaining picks (no match from the Double or Treble), added until the combined odds reach about 5.", legs));
     }
   }
   if (pool.length < 2) note = "Not enough priced matches today to build a parlay.";
+  else if (parlays.length < 3 && !note) note = "Not enough different matches today for all three parlays — each match is only used once.";
   return { parlays, poolSize: pool.length, note };
 }
