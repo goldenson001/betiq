@@ -93,8 +93,9 @@ function evaluateDnb(
   return actual === "2";
 }
 
-function evaluateHtFt(r: MatchResult, selection: string): boolean {
-  if (r.htHomeScore === undefined || r.htAwayScore === undefined) return false;
+function evaluateHtFt(r: MatchResult, selection: string): boolean | null {
+  // No half-time score → can't be graded (was recorded as a loss before).
+  if (r.htHomeScore === undefined || r.htAwayScore === undefined || r.htHomeScore === null || r.htAwayScore === null) return null;
   const ht = r.htHomeScore > r.htAwayScore ? "1" : r.htHomeScore < r.htAwayScore ? "2" : "X";
   const ft = r.homeScore > r.awayScore ? "1" : r.homeScore < r.awayScore ? "2" : "X";
   return `${ht}/${ft}` === selection;

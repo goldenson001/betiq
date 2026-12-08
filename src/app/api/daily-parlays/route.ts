@@ -10,6 +10,7 @@ import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
 import { buildDailyParlays, type DPMatch } from "@/lib/daily-parlays/builder";
 import { dedupeForDisplay } from "@/lib/dedupe-view";
+import { getOutcomeModel } from "@/lib/learning/outcome-model";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -25,7 +26,7 @@ function shiftDate(date: string, days: number): string {
 const SELECT = {
   id: true, matchDate: true, kickoffUtc: true, kickoffBrussels: true,
   homeTeam: true, awayTeam: true, status: true, homeScore: true, awayScore: true,
-  oddsJson: true, bestBookOddsJson: true, h2hJson: true, createdAt: true,
+  oddsJson: true, bestBookOddsJson: true, h2hJson: true, createdAt: true, leagueId: true,
   league: { select: { name: true } },
   predictions: {
     where: { market: { in: ["1x2", "double_chance", "ou25"] } },
@@ -41,8 +42,12 @@ export async function GET(req: NextRequest) {
       select: SELECT,
       orderBy: { kickoffUtc: "asc" },
     })) as unknown as DPMatch[];
+    // Win chances use the self-learning model where it has proven better than
+    // the raw engine. Past days below are rebuilt WITHOUT it, so the track
+    // record isn't flattered by a model that has already seen those results.
+    const model = await getOutcomeModel();
     // One copy per fixture, so the same game can't appear twice in a parlay.
-    const built = buildDailyParlays(date, dedupeForDisplay(today).kept);
+    const built = buildDailyParlays(date, dedupeForDisplay(today).kept, model);
 
     // Track record: rebuild the same parlays for the previous days (deterministic).
     const pastDates = Array.from({ length: HISTORY_DAYS }, (_, i) => shiftDate(date, -(i + 1)));

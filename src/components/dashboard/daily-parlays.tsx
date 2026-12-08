@@ -16,6 +16,7 @@ type Leg = {
   label: string;
   odds: number;
   winChance: number;
+  learned?: boolean;
   priceSource: "bookmaker" | "from-1x2";
   book: string | null;
   result: "won" | "lost" | "pending";
@@ -169,7 +170,10 @@ export function DailyParlays({ date }: { date: string }) {
                         >
                           {l.odds.toFixed(2)}
                           {l.priceSource === "from-1x2" && <sup className="text-[8px] text-muted-foreground ml-0.5">1X2</sup>}
-                          {" · "}<span className="text-muted-foreground">{Math.round(l.winChance * 100)}%</span>
+                          {" · "}<span
+                            className={l.learned ? "text-violet-500" : "text-muted-foreground"}
+                            title={l.learned ? "Win chance from the self-learning model (trained on past results)" : "Win chance: half model, half bookmaker"}
+                          >{Math.round(l.winChance * 100)}%{l.learned ? " AI" : ""}</span>
                         </span>
                       </div>
                     </div>

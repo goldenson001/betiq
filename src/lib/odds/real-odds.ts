@@ -19,7 +19,7 @@
 
 export type OddsSource = "bookmaker" | "from-1x2" | "estimated";
 
-type MatchOdds = {
+export type MatchOdds = {
   homeTeam: string;
   awayTeam: string;
   oddsJson?: string | null;
@@ -99,4 +99,44 @@ export function oddsView(p: PredLike, m: MatchOdds | null | undefined): {
     bestBook: p.bestBook ?? null,
     oddsSource: p.bestBook ? "bookmaker" : "estimated",
   };
+}
+
+/**
+ * Bookmaker's margin-free probability that the pick wins (as it is graded),
+ * or null when there is no real price for the market. Used by the learning
+ * layer as a feature. Draw no bet counts the draw (stake back) as a win,
+ * matching how picks are graded.
+ */
+export function impliedProb(market: string, selection: string, m: MatchOdds): number | null {
+  const odds = parse(m.oddsJson);
+  const best = parse(m.bestBookOddsJson);
+  if (market === "ou25") {
+    const o = Number(best?.over25?.price), u = Number(best?.under25?.price);
+    if (!(o > 1 && u > 1)) return null;
+    const io = 1 / o, iu = 1 / u;
+    return selection === "over" ? io / (io + iu) : selection === "under" ? iu / (io + iu) : null;
+  }
+  const pr = (k: string): number | null => {
+    const b = Number(best?.[k]?.price);
+    if (b > 1) return b;
+    const o = Number(odds?.[k]);
+    return o > 1 ? o : null;
+  };
+  const h = pr("home"), d = pr("draw"), w = pr("away");
+  if (!h || !d || !w) return null;
+  const s = 1 / h + 1 / d + 1 / w;
+  const q: Record<string, number> = { "1": 1 / h / s, X: 1 / d / s, "2": 1 / w / s };
+  if (market === "1x2") return q[selection] ?? null;
+  if (market === "double_chance") {
+    if (!["1X", "X2", "12"].includes(selection)) return null;
+    return selection.split("").reduce((a, k) => a + q[k], 0);
+  }
+  if (market === "dnb") {
+    const team = selection.replace(/\s*DNB\s*$/i, "");
+    const isHome = norm(team) === norm(m.homeTeam) || (norm(team).length > 3 && norm(m.homeTeam).includes(norm(team)));
+    const isAway = norm(team) === norm(m.awayTeam) || (norm(team).length > 3 && norm(m.awayTeam).includes(norm(team)));
+    if (isHome === isAway) return null;
+    return (isHome ? q["1"] : q["2"]) + q["X"];
+  }
+  return null;
 }

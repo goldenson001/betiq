@@ -18,6 +18,7 @@ import {
 } from "recharts";
 import { TrendingUp, TrendingDown, Target, Trophy, Activity } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { LearningPanel } from "./learning-panel";
 
 export interface SnapshotView {
   date: string;
@@ -493,6 +494,9 @@ export function PerformanceDashboard({
           </CardContent>
         </Card>
       </div>
+
+      {/* Self-learning model — what has been learned from past picks */}
+      <LearningPanel />
     </div>
   );
 }

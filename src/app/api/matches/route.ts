@@ -10,7 +10,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
-import { oddsView } from "@/lib/odds/real-odds";
+import { getOutcomeModel, predView } from "@/lib/learning/outcome-model";
 import { dedupeForDisplay } from "@/lib/dedupe-view";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +21,8 @@ export async function GET(req: NextRequest) {
   const date = searchParams.get("date") ?? brusselsDateString();
   const leagueFilter = searchParams.get("league");
   const marketFilter = searchParams.get("market");
+  // Self-learning correction (lib/learning/outcome-model) — never blocks the page.
+  const model = await getOutcomeModel();
 
   try {
     const matches = await db.match.findMany({
@@ -65,7 +67,7 @@ export async function GET(req: NextRequest) {
       // Show real bookmaker odds where they exist (display only — DB unchanged).
       byLeague.get(key)!.matches.push({
         ...m,
-        predictions: m.predictions.map((p) => ({ ...p, ...oddsView(p, m) })),
+        predictions: m.predictions.map((p) => ({ ...p, ...predView(p, m, model) })),
       } as typeof m);
     }
 
