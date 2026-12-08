@@ -103,6 +103,15 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
   const trusted = p.trust === "high" || p.trust === "medium";
   const aiValue = hasLearned && trusted && !estimated && (p.learnedEdge ?? 0) >= 0.03;
   const aiCaution = hasLearned && p.learnedProb! < p.probability - 0.1;
+  // Don't show badges that contradict the learned view (e.g. SAFE + AI CAUTION).
+  const showSafe = isSafe && !aiCaution && !(hasLearned && p.learnedProb! < 0.6);
+  const showValue = isValue && !aiCaution && !(p.learnedEdge !== null && p.learnedEdge !== undefined && p.learnedEdge < 0);
+  // Price-source chip: only for a real bookmaker price, with a short name.
+  const bookName = !p.bestBook ? null
+    : /odds-api|best of/i.test(p.bestBook) ? "Best price"
+    : /^espn$/i.test(p.bestBook) ? "ESPN"
+    : p.bestBook;
+  const showBook = hasBestBook && !isStub && p.oddsSource !== "from-1x2" && !/from 1x2/i.test(p.bestBook ?? "");
   return (
     <div
       className={cn(
@@ -126,7 +135,7 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
               STUB
             </span>
           )}
-          {isInferred && !isStub && (
+          {false && isInferred && !isStub && (
             <span className="text-[9px] font-bold uppercase tracking-wider text-blue-950 bg-blue-200 px-1 py-0.5 rounded">
               INFERRED
             </span>
@@ -136,12 +145,12 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
               SAFE HI-ODDS
             </span>
           )}
-          {isSafe && !isSafeHighOdds && (
+          {showSafe && !isSafeHighOdds && (
             <span className="text-[9px] font-bold uppercase tracking-wider text-emerald-950 bg-emerald-400 px-1 py-0.5 rounded">
               SAFE
             </span>
           )}
-          {isValue && (
+          {showValue && (
             <span className="text-[9px] font-bold uppercase tracking-wider text-amber-950 bg-amber-400 px-1 py-0.5 rounded">
               VALUE
             </span>
@@ -158,12 +167,12 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
               STAKE {formatKelly(p.recommendedStake)}
             </span>
           )}
-          {hasBestBook && !isStub && (
+          {showBook && (
             <span
               className="text-[9px] font-bold uppercase tracking-wider text-emerald-950 bg-emerald-300 px-1 py-0.5 rounded"
-              title={`Best price at ${p.bestBook} across ${booksShopped} book${booksShopped === 1 ? "" : "s"}${shopSavingsPct > 0 ? ` · +${(shopSavingsPct * 100).toFixed(2)}% vs median` : ""}`}
+              title={`Real bookmaker price: ${p.bestBook}${booksShopped > 1 ? ` (best of ${booksShopped} books)` : ""}${shopSavingsPct > 0 ? ` · +${(shopSavingsPct * 100).toFixed(2)}% vs median` : ""}`}
             >
-              ★ {p.bestBook}{booksShopped > 1 ? ` ×${booksShopped}` : ""}
+              ★ {bookName}{booksShopped > 1 ? ` ×${booksShopped}` : ""}
               {shopSavingsPct > 0.001 ? ` +${(shopSavingsPct * 100).toFixed(1)}%` : ""}
             </span>
           )}
@@ -192,7 +201,7 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
             </span>
           )}
         </div>
-        <div className="text-xs sm:text-sm font-semibold truncate mt-0.5">
+        <div className="text-xs sm:text-sm font-semibold mt-0.5 leading-snug break-words">
           {selectionLabel(p.market, p.selection)}
         </div>
       </div>

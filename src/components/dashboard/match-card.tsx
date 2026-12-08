@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { ChevronRight, ChevronDown, Clock } from "lucide-react";
 import { PredictionRow, type PredictionView } from "./prediction-row";
 import { cn } from "@/lib/utils";
+import { SPECIAL_MARKETS } from "@/lib/dashboard/format";
 
 export interface MatchView {
   id: string;
@@ -29,21 +30,22 @@ interface MatchCardProps {
   onOpen: (match: MatchView) => void;
 }
 
+// Main markets first (real bookmaker prices / gradable), specials last.
 const MARKET_ORDER = [
   "1x2",
   "double_chance",
   "dnb",
-  "htft",
-  "btts",
-  "win_btts",
-  "ou15",
   "ou25",
+  "ou15",
   "ou35",
+  "btts",
   "asian_handicap",
-  "corners_ou",
-  "corners_first",
-  "cards_ou",
+  "htft",
   "correct_score",
+  "win_btts",
+  "corners_ou",
+  "cards_ou",
+  "corners_first",
   "bet_builder",
 ];
 
@@ -76,13 +78,16 @@ export function MatchCard({ match, onOpen }: MatchCardProps) {
   // Secondary picks — prioritize safe-high-odds → safe → value, then by
   // confidence. This surfaces the model's strongest non-top calls without
   // flooding the card with all 15 markets.
-  const secondary = sorted
-    .filter((p) => !p.isTopPick)
-    .sort((a, b) => {
-      const scoreA = (a.isSafeHighOdds ? 1000 : 0) + (a.isSafePick ? 100 : 0) + (a.isValueBet ? 10 : 0) + a.confidence;
-      const scoreB = (b.isSafeHighOdds ? 1000 : 0) + (b.isSafePick ? 100 : 0) + (b.isValueBet ? 10 : 0) + b.confidence;
-      return scoreB - scoreA;
-    });
+  // Main markets come first (strongest first); specials (corners, cards,
+  // correct score, HT/FT, combos — estimated odds only) always go last,
+  // in a fixed order, so 1X2 / double chance / goals are never buried.
+  const strength = (p: (typeof sorted)[number]) =>
+    (p.isSafeHighOdds ? 1000 : 0) + (p.isSafePick ? 100 : 0) + (p.isValueBet ? 10 : 0) + p.confidence;
+  const rest = sorted.filter((p) => !p.isTopPick);
+  const mainPicks = rest.filter((p) => !SPECIAL_MARKETS.has(p.market)).sort((a, b) => strength(b) - strength(a));
+  const specialPicks = rest.filter((p) => SPECIAL_MARKETS.has(p.market));
+  const secondary = [...mainPicks, ...specialPicks];
+  const firstSpecialId = specialPicks[0]?.id;
   const visibleSecondary = expanded ? secondary : secondary.slice(0, VISIBLE_SECONDARY_PICKS);
   const hiddenCount = secondary.length - VISIBLE_SECONDARY_PICKS;
 
@@ -297,7 +302,14 @@ export function MatchCard({ match, onOpen }: MatchCardProps) {
         {/* Secondary picks — limited to VISIBLE_SECONDARY_PICKS by default */}
         <div className="space-y-1" onClick={(e) => e.stopPropagation()}>
           {visibleSecondary.map((p) => (
-            <PredictionRow key={p.id} p={p} compact />
+            <div key={p.id}>
+              {p.id === firstSpecialId && (
+                <div className="text-[10px] uppercase tracking-wider text-muted-foreground pt-2 pb-1">
+                  Specials — estimated odds, for fun only
+                </div>
+              )}
+              <PredictionRow p={p} compact />
+            </div>
           ))}
         </div>
 
