@@ -6,7 +6,8 @@
  *
  * Only legs with real bookmaker prices are used:
  *   - 1X2 (home or away win)          — odds from Match.oddsJson
- *   - Double chance 1X / X2 / 12       — priced from the same 1X2 odds
+ *   - Double chance 1X / X2 / 12       — priced from the same real 1X2 odds
+ *     (1 / (1/home + 1/draw)); a real double-chance market costs about the same
  *   - Goals over/under 2.5             — odds from Match.bestBookOddsJson
  * (Other markets on the site use estimated odds, so they are left out.)
  *
@@ -47,6 +48,10 @@ export type DPLeg = {
   modelProb: number;
   marketProb: number;
   winChance: number;
+  /** "bookmaker" = a real bookmaker price; "from-1x2" = double chance priced from the real 1X2 prices. */
+  priceSource: "bookmaker" | "from-1x2";
+  /** Where the price came from, e.g. "the-odds-api (best of 10+ books)" or "espn". */
+  book: string | null;
   result: "won" | "lost" | "pending";
   score: string | null;
 };
@@ -92,8 +97,15 @@ function legsForMatch(m: DPMatch): DPLeg[] {
   };
   const pred = (market: string) => m.predictions.find(p => p.market === market && p.coverage !== "stub");
 
-  // 1X2 + double chance from the 1X2 prices
-  const h = Number(odds?.home), d = Number(odds?.draw), w = Number(odds?.away);
+  // 1X2 + double chance from the 1X2 prices. Use the best real price across
+  // bookmakers (bestBookOddsJson, from The Odds API) when available, otherwise
+  // the match's own bookmaker odds (ESPN / DraftKings).
+  const price = (k: "home" | "draw" | "away") => {
+    const b = Number(best?.[k]?.price);
+    return b > 1 ? { p: b, book: String(best[k].book ?? "best price") } : { p: Number(odds?.[k]), book: "espn" };
+  };
+  const ph = price("home"), pd_ = price("draw"), pw = price("away");
+  const h = ph.p, d = pd_.p, w = pw.p;
   if (h > 1 && d > 1 && w > 1) {
     const ih = 1 / h, id = 1 / d, iw = 1 / w, sum = ih + id + iw;
     const q = { "1": ih / sum, X: id / sum, "2": iw / sum } as Record<string, number>;
@@ -108,6 +120,7 @@ function legsForMatch(m: DPMatch): DPLeg[] {
         label: `${p1.selection} (${team} win)`,
         odds: r2(o), modelProb: p1.probability, marketProb: mp,
         winChance: 0.5 * p1.probability + 0.5 * mp,
+        priceSource: "bookmaker", book: p1.selection === "1" ? ph.book : pw.book,
         result: outcome({ market: "1x2", selection: p1.selection }, m), score: null,
       });
     }
@@ -125,6 +138,7 @@ function legsForMatch(m: DPMatch): DPLeg[] {
         label: `${pdc.selection} (${text})`,
         odds: r2(o), modelProb: pdc.probability, marketProb: mp,
         winChance: 0.5 * pdc.probability + 0.5 * mp,
+        priceSource: "from-1x2", book: null,
         result: outcome({ market: "double_chance", selection: pdc.selection }, m), score: null,
       });
     }
@@ -142,6 +156,7 @@ function legsForMatch(m: DPMatch): DPLeg[] {
       label: isOver ? "Over 2.5 goals" : "Under 2.5 goals",
       odds: r2(isOver ? ov : un), modelProb: pou.probability, marketProb: mp,
       winChance: 0.5 * pou.probability + 0.5 * mp,
+      priceSource: "bookmaker", book: String((isOver ? best?.over25?.book : best?.under25?.book) ?? "bookmaker"),
       result: outcome({ market: "ou25", selection: pou.selection }, m), score: null,
     });
   }
@@ -172,7 +187,10 @@ export function buildDailyParlays(date: string, matches: DPMatch[]): { parlays: 
     for (const l of all) {
       if (l.odds < minOdds || l.odds > 2.6 || l.winChance < 0.5) continue;
       const cur = best.get(l.matchId);
-      if (!cur || l.winChance > cur.winChance) best.set(l.matchId, l);
+      // Prefer a real bookmaker price; a double chance priced from the 1X2
+      // odds is used only when it is clearly more likely to win (+5 pts).
+      const score = (x: DPLeg) => x.winChance + (x.priceSource === "bookmaker" ? 0.05 : 0);
+      if (!cur || score(l) > score(cur)) best.set(l.matchId, l);
     }
     pool = [...best.values()].sort((a, b) => b.winChance - a.winChance || b.odds - a.odds);
     if (pool.length >= 3) break;
