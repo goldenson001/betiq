@@ -3,6 +3,7 @@
  * Returns quick dashboard stats: counts, top picks, value bets, source health.
  * Query: date=YYYY-MM-DD (default: today Brussels)
  */
+import { oddsView } from "@/lib/odds/real-odds";
 
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -221,6 +222,8 @@ export async function GET(req: NextRequest) {
       consensusSources: p.consensusSources,
       recommendedStake: p.recommendedStake,
       clv: p.clv,
+      // Real bookmaker odds where they exist (display only — DB unchanged).
+      ...oddsView(p, p.match),
     })),
     valueBets: valueBets.map((p) => ({
       id: p.id,
@@ -240,6 +243,8 @@ export async function GET(req: NextRequest) {
       consensusSources: p.consensusSources,
       recommendedStake: p.recommendedStake,
       clv: p.clv,
+      // Real bookmaker odds where they exist (display only — DB unchanged).
+      ...oddsView(p, p.match),
     })),
     safePicks: safePicks.map((p) => ({
       id: p.id,
@@ -257,6 +262,8 @@ export async function GET(req: NextRequest) {
       consensusSources: p.consensusSources,
       recommendedStake: p.recommendedStake,
       clv: p.clv,
+      // Real bookmaker odds where they exist (display only — DB unchanged).
+      ...oddsView(p, p.match),
     })),
     safeHighOddsPicks: safeHighOddsPicks.map((p) => ({
       id: p.id,
@@ -275,6 +282,8 @@ export async function GET(req: NextRequest) {
       disagreement: p.disagreement,
       recommendedStake: p.recommendedStake,
       clv: p.clv,
+      // Real bookmaker odds where they exist (display only — DB unchanged).
+      ...oddsView(p, p.match),
     })),
     sources: sources.map((s) => ({
       name: s.name,

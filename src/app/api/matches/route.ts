@@ -10,6 +10,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
+import { oddsView } from "@/lib/odds/real-odds";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -56,7 +57,11 @@ export async function GET(req: NextRequest) {
           matches: [],
         });
       }
-      byLeague.get(key)!.matches.push(m);
+      // Show real bookmaker odds where they exist (display only — DB unchanged).
+      byLeague.get(key)!.matches.push({
+        ...m,
+        predictions: m.predictions.map((p) => ({ ...p, ...oddsView(p, m) })),
+      } as typeof m);
     }
 
     return NextResponse.json({

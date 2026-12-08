@@ -84,6 +84,8 @@ interface MatchesResponse {
         probability: number;
         fairOdds: number;
         bookOdds: number | null;
+  bestBook?: string | null;
+  oddsSource?: "bookmaker" | "from-1x2" | "estimated";
         edge: number | null;
         isTopPick: boolean;
         isValueBet: boolean;
@@ -201,6 +203,8 @@ interface StatsResponse {
     confidence: number;
     probability?: number;
     bookOdds: number | null;
+  bestBook?: string | null;
+  oddsSource?: "bookmaker" | "from-1x2" | "estimated";
     edge: number | null;
     isSafePick?: boolean;
     isSafeHighOdds?: boolean;
@@ -218,6 +222,8 @@ interface StatsResponse {
     confidence: number;
     probability?: number;
     bookOdds: number | null;
+  bestBook?: string | null;
+  oddsSource?: "bookmaker" | "from-1x2" | "estimated";
     edge: number | null;
     isSafePick?: boolean;
     isSafeHighOdds?: boolean;
@@ -237,6 +243,8 @@ interface StatsResponse {
     confidence: number;
     probability?: number;
     bookOdds: number | null;
+  bestBook?: string | null;
+  oddsSource?: "bookmaker" | "from-1x2" | "estimated";
     edge: number | null;
     isSafePick?: boolean;
     isTopPick?: boolean;
@@ -254,6 +262,8 @@ interface StatsResponse {
     confidence: number;
     probability?: number;
     bookOdds: number | null;
+  bestBook?: string | null;
+  oddsSource?: "bookmaker" | "from-1x2" | "estimated";
     edge: number | null;
     isSafePick?: boolean;
     isSafeHighOdds?: boolean;
@@ -1071,6 +1081,8 @@ export default function Home() {
                       sourcesJson: null,
                       recommendedStake: v.recommendedStake,
                       clv: v.clv,
+                      bestBook: v.bestBook,
+                      oddsSource: v.oddsSource,
                     }}
                   />
                 ))}
@@ -1135,6 +1147,8 @@ export default function Home() {
                         sourcesJson: null,
                         recommendedStake: v.recommendedStake,
                         clv: v.clv,
+                        bestBook: v.bestBook,
+                        oddsSource: v.oddsSource,
                       }}
                     />
                   );
@@ -1202,6 +1216,8 @@ export default function Home() {
                         sourcesJson: null,
                         recommendedStake: v.recommendedStake,
                         clv: v.clv,
+                        bestBook: v.bestBook,
+                        oddsSource: v.oddsSource,
                       }}
                     />
                   );

@@ -42,6 +42,8 @@ export interface PredictionView {
   coverage?: "real" | "inferred" | "stub";
   /** Bookmaker offering the best price for this pick (null when synthesized). */
   bestBook?: string | null;
+  /** Where the shown odds come from (set by lib/odds/real-odds in the API). */
+  oddsSource?: "bookmaker" | "from-1x2" | "estimated";
   /** Number of books compared to find this price. */
   booksShopped?: number;
   /** Edge gained vs the median-book price (line-shopping value, as a fraction). */
@@ -88,6 +90,8 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
   // just expressed in cents per €1 — shown only on lg+ to avoid duplicating
   // the Edge column on small screens.
   const evPerUnit = p.bookOdds && p.bookOdds > 1 ? p.probability * p.bookOdds - 1 : null;
+  // Estimated = no real bookmaker price behind the odds shown.
+  const estimated = p.oddsSource ? p.oddsSource === "estimated" : !p.bestBook;
   return (
     <div
       className={cn(
@@ -196,12 +200,19 @@ export function PredictionRow({ p, compact = false }: { p: PredictionView; compa
         <div className="text-right">
           <div
             className="text-[9px] uppercase tracking-wider text-muted-foreground leading-none"
-            title={p.bestBook ? `Bookmaker price (${p.bestBook})` : "No bookmaker price found — odds estimated from our probability"}
+            title={
+              estimated
+                ? "No bookmaker price found — odds estimated from our probability"
+                : p.oddsSource === "from-1x2"
+                  ? "Priced from the real 1X2 bookmaker odds"
+                  : `Bookmaker price${p.bestBook ? ` (${p.bestBook})` : ""}`
+            }
           >
-            {p.bestBook ? "Odds" : "Est. odds"}
+            {estimated ? "Est. odds" : "Odds"}
           </div>
-          <div className={cn("text-xs sm:text-sm font-mono font-semibold tabular-nums", !p.bestBook && "text-muted-foreground")}>
+          <div className={cn("text-xs sm:text-sm font-mono font-semibold tabular-nums", estimated && "text-muted-foreground")}>
             {formatOdds(p.bookOdds)}
+            {p.oddsSource === "from-1x2" && <sup className="text-[8px] text-muted-foreground ml-0.5">1X2</sup>}
           </div>
         </div>
         <div className="text-right hidden sm:block w-10">

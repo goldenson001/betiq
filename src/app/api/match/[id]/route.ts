@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { oddsView } from "@/lib/odds/real-odds";
 
 export async function GET(
   _req: NextRequest,
@@ -22,5 +23,7 @@ export async function GET(
   if (!match) {
     return NextResponse.json({ ok: false, error: "Match not found" }, { status: 404 });
   }
-  return NextResponse.json({ ok: true, match });
+  // Show real bookmaker odds where they exist (display only — DB unchanged).
+  const view = { ...match, predictions: match.predictions.map((p) => ({ ...p, ...oddsView(p, match) })) };
+  return NextResponse.json({ ok: true, match: view });
 }
