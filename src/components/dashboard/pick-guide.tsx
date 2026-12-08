@@ -10,7 +10,7 @@ export function PickGuide() {
     ["DNB", "Draw no bet: your team must win; a draw returns your stake."],
     ["Over / Under 2.5", "Total goals in the match: Over 2.5 = 3 or more, Under 2.5 = 2 or fewer."],
     ["BTTS Yes / No", "Both teams to score: Yes = each team scores at least once."],
-    ["Odds", "Bookmaker price. \"Est. odds\" means no bookmaker price was found and the odds are estimated from our probability."],
+    ["Odds", "Real bookmaker price (best across bookmakers when known). A small 1X2 tag means it is priced from the real 1X2 odds (double chance, draw no bet). \"Est. odds\" = no bookmaker price exists, so it is estimated from our probability."],
     ["Conf.", "Our model's estimated chance that the pick wins."],
     ["SAFE / VALUE", "SAFE = the lower-risk side of its market. VALUE = our chance is higher than the bookmaker's price suggests."],
     ["INFERRED", "Derived from another market (e.g. double chance from the 1X2 odds), not priced directly."],
