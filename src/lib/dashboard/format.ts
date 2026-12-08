@@ -70,9 +70,9 @@ export function marketLabel(market: string): string {
     htft: "Half-time / Full-time",
     btts: "Both Teams to Score",
     win_btts: "Win + BTTS",
-    ou15: "Over 1.5 Goals",
-    ou25: "Over 2.5 Goals",
-    ou35: "Over 3.5 Goals",
+    ou15: "Goals O/U 1.5",
+    ou25: "Goals O/U 2.5",
+    ou35: "Goals O/U 3.5",
     asian_handicap: "Asian Handicap",
     corners_ou: "Corners Over/Under",
     corners_first: "First to N Corners",
@@ -104,7 +104,14 @@ export function selectionLabel(market: string, selection: string): string {
     if (selection === "X2") return "Draw or Away Win";
     if (selection === "12") return "Home Win or Away Win";
   }
+  // Over/Under: the market title no longer says "Over", so spell out the side
+  // and line ("under" → "Under 2.5") — previously it read "Over 2.5 Goals: under".
+  const ouLine: Record<string, string> = { ou15: "1.5", ou25: "2.5", ou35: "3.5" };
+  if (ouLine[market] && /^(over|under)$/i.test(selection)) {
+    const side = selection.toLowerCase() === "over" ? "Over" : "Under";
+    return `${side} ${ouLine[market]}`;
+  }
   // DNB selections pass through with their team name (e.g. "Arsenal DNB")
-  // btts / ou / etc. pass through unchanged
+  // btts / etc. pass through unchanged
   return selection;
 }

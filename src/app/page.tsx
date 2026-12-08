@@ -700,9 +700,9 @@ export default function Home() {
             <Info className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
             <div className="text-emerald-900 dark:text-emerald-200 flex-1">
               <strong className="font-semibold">Live ESPN data.</strong> Today's fixtures, team form, head-to-head records,
-              and DraftKings odds are pulled in real time from the ESPN Soccer API. PredictZ, WinDrawWin, and StatArea
-              consensus predictions are layered on top when reachable. The confidence engine, parlay builder, value-bet
-              finder, and self-learning feedback loop all run end-to-end on the resulting data.
+              and DraftKings odds are pulled in real time from the ESPN Soccer API, with extra odds from The Odds API
+              and fixtures from football-data.org. The confidence engine, value-bet finder and self-learning feedback
+              loop run end-to-end on the resulting data.
             </div>
             <button
               type="button"
@@ -875,9 +875,6 @@ export default function Home() {
               <TabsTrigger value="matches" className="gap-1.5 text-xs sm:text-sm">
                 <Calendar className="h-3.5 w-3.5" /> Matches
               </TabsTrigger>
-              <TabsTrigger value="parlays" className="gap-1.5 text-xs sm:text-sm">
-                <Trophy className="h-3.5 w-3.5" /> Parlays
-              </TabsTrigger>
               <TabsTrigger value="safe-high-odds" className="gap-1.5 text-xs sm:text-sm">
                 <TrendingUp className="h-3.5 w-3.5" /> Safe High-Odds
               </TabsTrigger>
@@ -1020,77 +1017,9 @@ export default function Home() {
             )}
           </TabsContent>
 
-          {/* Parlays tab */}
-          <TabsContent value="parlays" className="space-y-4 mt-4">
-            {/* ── Parlay Performance summary card (always visible at top) ────────
-                Shows all-time ROI per tier so the user can see the track record
-                alongside today's parlays. Addresses the user's review of past
-                ML records and the request to "adjust most especially when it
-                comes to the parlays". */}
-            <ParlayHistorySummary />
-            {parlaysQuery.isLoading ? (
-              <div className="grid sm:grid-cols-2 gap-4">
-                {Array.from({ length: 4 }).map((_, i) => (
-                  <Skeleton key={i} className="h-64 rounded-lg" />
-                ))}
-              </div>
-            ) : parlaysQuery.isError ? (
-              <Card>
-                <CardContent className="py-8 text-center text-sm text-muted-foreground">
-                  Failed to load parlays.
-                </CardContent>
-              </Card>
-            ) : !parlaysQuery.data || parlaysQuery.data.parlays.length === 0 ? (
-              <Card>
-                <CardContent className="py-12 text-center">
-                  <Trophy className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-                  <p className="text-sm font-medium">No parlays built for {date} yet</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Parlays are generated automatically after the prediction pipeline runs.
-                  </p>
-                </CardContent>
-              </Card>
-            ) : (
-              <div className="grid sm:grid-cols-2 gap-4">
-                {parlaysQuery.data.parlays
-                  .slice()
-                  .sort((a, b) => parlayTypeOrder(a.type) - parlayTypeOrder(b.type))
-                  .map((p) => {
-                    // Merge live parlay status (leg-by-leg W/L/pending + bust flag)
-                    // from /api/scores/live into the parlay view. Falls back to
-                    // undefined if live data isn't available yet.
-                    const liveP = liveData?.parlays.find((lp) => lp.id === p.id);
-                    const merged: ParlayView = liveP
-                      ? {
-                          ...p,
-                          live: {
-                            legsWon: liveP.legsWon,
-                            legsLost: liveP.legsLost,
-                            legsPending: liveP.legsPending,
-                            busted: liveP.busted,
-                            won: liveP.won,
-                            hasLiveLeg: liveP.hasLiveLeg,
-                            legs: Object.fromEntries(
-                              liveP.legs.map((l) => [
-                                l.predictionId,
-                                {
-                                  decided: l.decided,
-                                  won: l.won,
-                                  pending: l.pending,
-                                  matchStatus: l.matchStatus,
-                                  homeScore: l.homeScore,
-                                  awayScore: l.awayScore,
-                                },
-                              ])
-                            ),
-                          },
-                        }
-                      : p;
-                    return <ParlayCard key={p.id} parlay={merged} />;
-                  })}
-              </div>
-            )}
-          </TabsContent>
+          {/* Parlays tab removed: the v3.1 parlay builder has not produced a
+              single parlay since August, and the tier history showed broken
+              P&L (wins returned €0). The parlay code is kept for a rebuild. */}
 
           {/* Safe High-Odds tab — investment-grade picks with odds 1.50-2.50 */}
           <TabsContent value="safe-high-odds" className="space-y-3 mt-4">
