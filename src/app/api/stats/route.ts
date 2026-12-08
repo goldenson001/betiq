@@ -4,6 +4,7 @@
  * Query: date=YYYY-MM-DD (default: today Brussels)
  */
 import { oddsView } from "@/lib/odds/real-odds";
+import { dedupeForDisplay } from "@/lib/dedupe-view";
 
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const date = searchParams.get("date") ?? brusselsDateString();
 
-  const [matches, predictions, parlays, sources, scrapeLogs] = await Promise.all([
+  const [allMatches, allPredictions, parlays, sources, scrapeLogs] = await Promise.all([
     db.match.findMany({ where: { matchDate: date }, include: { league: true } }),
     db.prediction.findMany({
       where: { match: { matchDate: date } },
@@ -24,6 +25,11 @@ export async function GET(req: NextRequest) {
     db.source.findMany(),
     db.scrapeLog.findMany({ orderBy: { createdAt: "desc" }, take: 10 }),
   ]);
+
+  // Show each fixture once (same game listed by two sources under different
+  // team spellings). Display only — DB unchanged.
+  const { kept: matches, hiddenIds } = dedupeForDisplay(allMatches);
+  const predictions = allPredictions.filter((p) => !hiddenIds.has(p.matchId));
 
   const topPicks = predictions
     .filter((p) => p.isTopPick)

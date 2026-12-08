@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
 import { buildDailyParlays, type DPMatch } from "@/lib/daily-parlays/builder";
+import { dedupeForDisplay } from "@/lib/dedupe-view";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -24,7 +25,7 @@ function shiftDate(date: string, days: number): string {
 const SELECT = {
   id: true, matchDate: true, kickoffUtc: true, kickoffBrussels: true,
   homeTeam: true, awayTeam: true, status: true, homeScore: true, awayScore: true,
-  oddsJson: true, bestBookOddsJson: true,
+  oddsJson: true, bestBookOddsJson: true, h2hJson: true, createdAt: true,
   league: { select: { name: true } },
   predictions: {
     where: { market: { in: ["1x2", "double_chance", "ou25"] } },
@@ -40,7 +41,8 @@ export async function GET(req: NextRequest) {
       select: SELECT,
       orderBy: { kickoffUtc: "asc" },
     })) as unknown as DPMatch[];
-    const built = buildDailyParlays(date, today);
+    // One copy per fixture, so the same game can't appear twice in a parlay.
+    const built = buildDailyParlays(date, dedupeForDisplay(today).kept);
 
     // Track record: rebuild the same parlays for the previous days (deterministic).
     const pastDates = Array.from({ length: HISTORY_DAYS }, (_, i) => shiftDate(date, -(i + 1)));
@@ -58,7 +60,7 @@ export async function GET(req: NextRequest) {
     for (const d of pastDates) {
       const ms = byDate.get(d);
       if (!ms || ms.length === 0) continue;
-      const { parlays } = buildDailyParlays(d, ms);
+      const { parlays } = buildDailyParlays(d, dedupeForDisplay(ms).kept);
       if (parlays.length === 0) continue;
       days.push({ date: d, results: parlays.map(p => ({ name: p.name, status: p.status, combinedOdds: p.combinedOdds })) });
       for (const p of parlays) {

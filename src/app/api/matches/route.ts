@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
 import { oddsView } from "@/lib/odds/real-odds";
+import { dedupeForDisplay } from "@/lib/dedupe-view";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -43,7 +44,11 @@ export async function GET(req: NextRequest) {
       matches: typeof matches;
     }>();
 
-    for (const m of matches) {
+    // Show each fixture once (same game listed by two sources under
+    // different team spellings). Display only — DB unchanged.
+    const { kept } = dedupeForDisplay(matches);
+
+    for (const m of kept) {
       const leagueName = m.league?.name ?? "Other";
       const leagueCountry = m.league?.country ?? "Unknown";
       const key = `${leagueCountry}::${leagueName}`;
@@ -66,7 +71,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       date,
-      totalMatches: matches.length,
+      totalMatches: kept.length,
       leagues: Array.from(byLeague.values()).map((g) => ({
         ...g.league,
         matchCount: g.matches.length,
