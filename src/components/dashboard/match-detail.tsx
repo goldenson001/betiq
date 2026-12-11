@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { PredictionRow, type PredictionView } from "./prediction-row";
 import { marketLabel } from "@/lib/dashboard/format";
+import { GeminiAnalysis } from "./gemini-analysis";
 
 export interface MatchDetailView {
   id: string;
@@ -406,6 +407,9 @@ export function MatchDetailDialog({ match, open, onOpenChange }: Props) {
         </DialogHeader>
         <ScrollArea className="max-h-[60vh]">
           <div className="p-5 space-y-5">
+            {/* Gemini AI analyst (lib/ai/match-analysis) */}
+            <GeminiAnalysis matchId={match.id} />
+
             {/* Recent form */}
             {(match.homeForm || match.awayForm) && (
               <div className="grid grid-cols-2 gap-3">
