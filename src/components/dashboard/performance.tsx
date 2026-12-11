@@ -19,6 +19,7 @@ import {
 import { TrendingUp, TrendingDown, Target, Trophy, Activity } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LearningPanel } from "./learning-panel";
+import { GeminiRecord } from "./gemini-record";
 import { marketLabel } from "@/lib/dashboard/format";
 
 export interface SnapshotView {
@@ -512,6 +513,9 @@ export function PerformanceDashboard({
 
       {/* Self-learning model — what has been learned from past picks */}
       <LearningPanel />
+
+      {/* Gemini AI analyst — graded record */}
+      <GeminiRecord />
     </div>
   );
 }
