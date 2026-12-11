@@ -14,7 +14,7 @@
  */
 
 import { db } from "@/lib/db";
-import { callGemini, extractJson, geminiConfigured } from "./gemini";
+import { callGemini, extractJson, geminiConfigured, GeminiError } from "./gemini";
 import { oddsView } from "@/lib/odds/real-odds";
 import { getOutcomeModel, learnView } from "@/lib/learning/outcome-model";
 
@@ -204,7 +204,9 @@ export async function analyzeMatch(matchId: string, opts?: { generate?: boolean;
   let res;
   try {
     res = await callGemini({ system: SYSTEM, prompt, search: true });
-  } catch {
+  } catch (err) {
+    // Busy / out of quota on every model → no point retrying right away.
+    if (err instanceof GeminiError && (err.status === 429 || err.status === 503)) throw err;
     // Some keys/models don't allow search grounding — try once without it.
     res = await callGemini({ system: SYSTEM, prompt });
   }

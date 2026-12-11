@@ -10,7 +10,12 @@
  */
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta/models";
-const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash"];
+// Tried in order. If one is unknown, overloaded (503) or out of quota (429),
+// the next one is used, so a busy model doesn't break the analysis.
+const FALLBACK_MODELS = [
+  "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.6-flash",
+  "gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash",
+];
 
 /** The API key, accepting a few common variable names (Vercel names are case-sensitive). */
 function apiKey(): string | undefined {
@@ -55,7 +60,7 @@ export async function callGemini(opts: {
   let lastErr: GeminiError | null = null;
   for (const model of [...new Set(models)]) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 45000);
+    const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 40000);
     try {
       const res = await fetch(`${BASE}/${model}:generateContent`, {
         method: "POST",
@@ -70,6 +75,16 @@ export async function callGemini(opts: {
           throw new GeminiError(`Gemini rejected the API key: ${t.slice(0, 200)}`, res.status);
         }
         lastErr = new GeminiError(`model ${model}: HTTP ${res.status}: ${t.slice(0, 200)}`, res.status);
+        continue;
+      }
+      if ([429, 500, 502, 503, 504].includes(res.status)) {
+        // Busy or out of quota on this model → try the next one.
+        const t = await res.text();
+        lastErr = new GeminiError(
+          res.status === 429 ? "Gemini daily/minute limit reached — try again later." : "Gemini is busy right now — try again in a few minutes.",
+          res.status,
+        );
+        console.warn(`[gemini] ${model}: HTTP ${res.status} ${t.slice(0, 120)}`);
         continue;
       }
       if (!res.ok) {
@@ -89,7 +104,7 @@ export async function callGemini(opts: {
     } catch (err) {
       if (err instanceof GeminiError) throw err;
       lastErr = new GeminiError(err instanceof Error ? err.message : String(err));
-      if ((err as Error)?.name === "AbortError") throw new GeminiError("Gemini timed out");
+      if ((err as Error)?.name === "AbortError") lastErr = new GeminiError("Gemini timed out");
     } finally {
       clearTimeout(timer);
     }
