@@ -68,6 +68,9 @@ function realPrice(market: string, selection: string, m: MatchOdds): { odds: num
     const inv: Record<string, number> = { "1": 1 / h.p, X: 1 / d.p, "2": 1 / w.p };
     if (!["1X", "X2", "12"].includes(selection)) return null;
     const imp = selection.split("").reduce((s, k) => s + inv[k], 0);
+    // With a heavy favourite the bookmaker margin can push this below 1.00 —
+    // no real bookmaker offers that, so treat it as "no price".
+    if (1 / imp < 1.02) return null;
     return { odds: r3(1 / imp), book: "from 1X2 odds", source: "from-1x2" };
   }
   if (market === "dnb") {
