@@ -46,6 +46,7 @@ type Resp = {
     note: string | null;
     analysed: number;
     eligible: number;
+    learned?: number;
     record: Record<string, { won: number; lost: number; pending: number }>;
   };
 };
@@ -143,7 +144,7 @@ function ParlayGrid({ parlays, record, ai = false }: { parlays: Parlay[]; record
                       {l.priceSource === "from-1x2" && <sup className="text-[8px] text-muted-foreground ml-0.5">1X2</sup>}
                       {" · "}<span
                         className={l.learned ? "text-violet-500" : "text-muted-foreground"}
-                        title={ai ? "Win chance: half Gemini, half bookmaker" : l.learned ? "Win chance from the self-learning model (trained on past results)" : "Win chance: half model, half bookmaker"}
+                        title={ai ? "Win chance: Gemini's own probability (after its learned correction)" : l.learned ? "Win chance from the self-learning model (trained on past results)" : "Win chance: half model, half bookmaker"}
                       >{Math.round(l.winChance * 100)}%{l.learned ? " AI" : ""}</span>
                     </span>
                   </div>
@@ -221,9 +222,11 @@ export function DailyParlays({ date }: { date: string }) {
           <div className="rounded-lg border border-violet-500/30 bg-violet-500/5 px-3 py-2 text-xs text-muted-foreground flex gap-2">
             <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-violet-500" />
             <div>
-              Made by Gemini on its own every day with exactly the same rules as the parlays above — same markets,
-              real bookmaker odds only, one match per parlay, win chance = half Gemini, half bookmaker. Gemini checks
-              the latest team news first. <b>Engine agrees</b> marks legs where our engine picks the same outcome.
+              Made by Gemini on its own every day, independently of our engine: Gemini never sees the engine&apos;s
+              picks and chooses its matches itself. Same safety frame as above (same markets, real bookmaker odds only,
+              one match per parlay), but the <b>win chance is Gemini&apos;s own probability</b>, corrected by what it has
+              learned from its past mistakes. <b>Engine agrees</b> is shown only for comparison — it plays no part in the choice.
+              {gemini.learned ? <span className="block mt-1">{gemini.learned} of today&apos;s Gemini picks are corrected by its own learning.</span> : null}
               {gemini.note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{gemini.note}</span> : null}
             </div>
           </div>

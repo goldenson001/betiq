@@ -1,24 +1,26 @@
 /**
- * Gemini daily parlays — the same parlays as the engine, built from Gemini's picks.
+ * Gemini daily parlays — built independently from Gemini's own picks.
  *
- * To stay fully aligned with the engine, this uses the SAME builder
- * (lib/daily-parlays/builder.ts) with the SAME rules:
- *   - markets: 1X2 (home/away win), double chance, goals over/under 2.5
- *   - real bookmaker prices only (double chance priced from the real 1X2 odds)
- *   - leg odds 1.20–2.60 (relaxed step by step on quiet days), win chance ≥ 50%
- *   - win chance = half Gemini's probability + half the bookmaker's margin-free probability
- *   - Banker Double (top 2), Safe Treble (next 3), Odds-5 Accumulator (from the rest),
- *     each match used in one parlay only
- * The only difference is whose probabilities pick the legs: Gemini's instead of
- * the engine's. Legs where Gemini and the engine pick the same outcome are
- * flagged `agree`.
+ * Independence from the engine:
+ *   - Gemini never sees the engine's picks (lib/ai/match-analysis), and its
+ *     daily run chooses matches on its own (lib/app/api/ai/daily).
+ *   - Win chance = Gemini's OWN probability, corrected by its own past
+ *     results once that correction has proven itself (lib/ai/gemini-learning).
+ *     It is NOT blended with the engine, nor with the bookmaker.
+ * Same safety frame as the engine's parlays (lib/daily-parlays/builder.ts):
+ * 1X2 / double chance / goals O/U 2.5 at real bookmaker prices, leg odds
+ * 1.20–2.60, win chance ≥ 50%, Double + Treble + Odds-5 Accumulator, each
+ * match in one parlay only.
+ * `agree` is only a comparison shown afterwards (the engine picked the same
+ * outcome) — it plays no part in choosing the legs.
  *
- * Gemini analyses are frozen at kick-off, so past days can be rebuilt for an
- * honest track record, exactly like the engine's.
+ * Analyses are frozen at kick-off, so past days are rebuilt for an honest
+ * record (without the learned correction, which has seen those results).
  */
 
 import { buildDailyParlays, type DPMatch, type DPParlay } from "@/lib/daily-parlays/builder";
 import type { MatchAnalysis } from "./match-analysis";
+import { calibrateGemini, type GeminiModel } from "./gemini-learning";
 
 const PARLAY_MARKETS = ["1x2", "double_chance", "ou25"];
 
@@ -28,24 +30,29 @@ export function buildGeminiParlays(
   date: string,
   matches: DPMatch[],
   analyses: Map<string, MatchAnalysis>,
-): { parlays: GeminiParlay[]; poolSize: number; note: string | null; analysed: number; eligible: number } {
+  model?: GeminiModel | null,
+): { parlays: GeminiParlay[]; poolSize: number; note: string | null; analysed: number; eligible: number; learned: number } {
   const eligible = matches.filter(m => !!(m.oddsJson || m.bestBookOddsJson));
+  let learned = 0;
   const withAi = matches
     .filter(m => analyses.has(m.id))
     .map(m => {
       const a = analyses.get(m.id)!;
       return {
         ...m,
-        // Gemini's picks in the parlay markets, in the engine's format.
         predictions: a.picks
           .filter(p => PARLAY_MARKETS.includes(p.market))
-          .map(p => ({ market: p.market, selection: p.selection, probability: p.probability, coverage: "real" })),
-        // The engine's own picks, kept to flag agreement.
+          .map(p => {
+            const c = calibrateGemini(model, p, m);
+            if (c !== null) learned++;
+            return { market: p.market, selection: p.selection, probability: c ?? p.probability, coverage: "real" };
+          }),
         enginePicks: m.predictions,
       };
     });
 
-  const built = buildDailyParlays(date, withAi);
+  // modelWeight 1 → win chance is Gemini's own (corrected) probability only.
+  const built = buildDailyParlays(date, withAi, null, { modelWeight: 1 });
   const engineOf = new Map(withAi.map(m => [m.id, m.enginePicks]));
   const parlays: GeminiParlay[] = built.parlays.map(p => ({
     ...p,
@@ -59,8 +66,8 @@ export function buildGeminiParlays(
   }));
 
   let note = built.note;
-  if (withAi.length === 0) note = "Gemini hasn't analysed today's matches yet — it runs automatically each morning (and you can analyse a match from its details).";
+  if (withAi.length === 0) note = "Gemini hasn't analysed today's matches yet — it runs automatically twice a day (and you can analyse a match from its details).";
   else if (withAi.length < eligible.length) note = `${note ? note + " " : ""}Built from the ${withAi.length} of ${eligible.length} priced matches Gemini has analysed so far.`;
 
-  return { parlays, poolSize: built.poolSize, note, analysed: withAi.length, eligible: eligible.length };
+  return { parlays, poolSize: built.poolSize, note, analysed: withAi.length, eligible: eligible.length, learned };
 }

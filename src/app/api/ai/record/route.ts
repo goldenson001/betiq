@@ -10,6 +10,7 @@ import { db } from "@/lib/db";
 import { AI_KEY_PREFIX, type MatchAnalysis } from "@/lib/ai/match-analysis";
 import { evaluatePrediction } from "@/lib/learning/feedback";
 import { geminiConfigured } from "@/lib/ai/gemini";
+import { getGeminiModel } from "@/lib/ai/gemini-learning";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -74,5 +75,15 @@ export async function GET() {
     bestBets: { ...best, roi: best.staked ? best.profit / best.staked : null },
     byMarket: Object.fromEntries(Object.entries(byMarket).map(([k, v]) => [k, { gemini: view(v.gemini), engine: view(v.engine) }])),
     recent: recent.slice(-15).reverse(),
+    learning: await (async () => {
+      const gm = await getGeminiModel();
+      return gm ? {
+        trainedAt: gm.trainedAt,
+        samples: gm.samples,
+        activeCorrections: Object.values(gm.markets).filter(m => m.active).map(m => m.market),
+        lessons: gm.lessons,
+        mistakes: gm.mistakes.slice(0, 5),
+      } : null;
+    })(),
   });
 }

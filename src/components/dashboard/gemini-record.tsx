@@ -11,6 +11,7 @@ type Resp = {
   gemini: T; engine: T;
   bestBets: { bets: number; won: number; staked: number; profit: number; roi: number | null };
   byMarket: Record<string, { gemini: T; engine: T }>;
+  learning?: { trainedAt: string; samples: number; activeCorrections: string[]; lessons: string[]; mistakes: string[] } | null;
 };
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
@@ -26,7 +27,7 @@ export function GeminiRecord() {
           <Sparkles className="h-4 w-4 text-violet-500" /> Gemini AI track record
         </CardTitle>
         <p className="text-xs text-muted-foreground">
-          Every Gemini analysis is frozen at kick-off and graded against the real result, next to our own engine on the same matches.
+          Gemini works independently of our engine. Every analysis is frozen at kick-off and graded against the real result; the engine's record on the same matches is shown only for comparison.
           {!d.configured && " Gemini isn't connected yet (GEMINI_API_KEY missing on Vercel)."}
         </p>
       </CardHeader>
@@ -75,6 +76,31 @@ export function GeminiRecord() {
               Calibration (Brier, lower is better): Gemini {d.gemini.brier?.toFixed(3) ?? "—"} · engine {d.engine.brier?.toFixed(3) ?? "—"}.
             </p>
           </>
+        )}
+        {d.learning && (
+          <div className="rounded-md border border-violet-500/30 bg-violet-500/5 p-3 space-y-1.5">
+            <div className="text-xs font-semibold">What Gemini has learned from its mistakes</div>
+            <div className="text-[11px] text-muted-foreground">
+              {d.learning.samples} graded picks · retrained {new Date(d.learning.trainedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
+              {" · "}corrections active: {d.learning.activeCorrections.length ? d.learning.activeCorrections.map(marketLabel).join(", ") : "none yet (needs ~40 graded picks per market)"}
+            </div>
+            {d.learning.lessons.length > 0 ? (
+              <ul className="text-xs list-disc pl-4 space-y-0.5">
+                {d.learning.lessons.map((l, i) => <li key={i}>{l}</li>)}
+              </ul>
+            ) : (
+              <div className="text-xs text-muted-foreground">No clear biases found yet — lessons appear once enough picks are graded.</div>
+            )}
+            {d.learning.mistakes.length > 0 && (
+              <details className="text-[11px] text-muted-foreground">
+                <summary className="cursor-pointer">Recent confident misses it is told about</summary>
+                <ul className="list-disc pl-4 mt-1 space-y-0.5">{d.learning.mistakes.map((m, i) => <li key={i}>{m}</li>)}</ul>
+              </details>
+            )}
+            <p className="text-[10px] text-muted-foreground">
+              These lessons go into Gemini&apos;s instructions every day, and its parlays use its probabilities after this correction.
+            </p>
+          </div>
         )}
       </CardContent>
     </Card>
