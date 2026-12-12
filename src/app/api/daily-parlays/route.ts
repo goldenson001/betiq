@@ -16,21 +16,9 @@ import { dedupeForDisplay } from "@/lib/dedupe-view";
 import { getOutcomeModel } from "@/lib/learning/outcome-model";
 import { buildGeminiParlays } from "@/lib/ai/gemini-parlays";
 import { getGeminiModel } from "@/lib/ai/gemini-learning";
-import { AI_KEY_PREFIX, type MatchAnalysis } from "@/lib/ai/match-analysis";
+import { loadAnalyses } from "@/lib/ai/analyses-store";
 
-/** Stored Gemini analyses for these matches (frozen at kick-off). */
-async function loadAnalyses(ids: string[]): Promise<Map<string, MatchAnalysis>> {
-  const out = new Map<string, MatchAnalysis>();
-  if (ids.length === 0) return out;
-  const rows = await db.modelState.findMany({
-    where: { key: { in: ids.map(id => AI_KEY_PREFIX + id) } },
-    select: { key: true, notes: true },
-  });
-  for (const r of rows) {
-    try { if (r.notes) out.set(r.key.slice(AI_KEY_PREFIX.length), JSON.parse(r.notes)); } catch { /* skip */ }
-  }
-  return out;
-}
+
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -47,6 +35,7 @@ const SELECT = {
   id: true, matchDate: true, kickoffUtc: true, kickoffBrussels: true,
   homeTeam: true, awayTeam: true, status: true, homeScore: true, awayScore: true,
   oddsJson: true, bestBookOddsJson: true, h2hJson: true, createdAt: true, leagueId: true,
+  homeForm: true, awayForm: true,
   league: { select: { name: true } },
   predictions: {
     where: { market: { in: ["1x2", "double_chance", "ou25"] } },
@@ -68,7 +57,6 @@ export async function GET(req: NextRequest) {
     const model = await getOutcomeModel();
     // One copy per fixture, so the same game can't appear twice in a parlay.
     const todayKept = dedupeForDisplay(today).kept;
-    const built = buildDailyParlays(date, todayKept, model);
 
     // Track record: rebuild the same parlays for the previous days (deterministic).
     const pastDates = Array.from({ length: HISTORY_DAYS }, (_, i) => shiftDate(date, -(i + 1)));
@@ -83,6 +71,8 @@ export async function GET(req: NextRequest) {
     }
     const record: Record<string, { won: number; lost: number; pending: number }> = {};
     const analyses = await loadAnalyses([...todayKept, ...past].map(m => m.id));
+    // Engine parlays: every leg cross-checked (H2H → team strength + news from Gemini's analyses).
+    const built = buildDailyParlays(date, todayKept, model, { news: analyses });
     // Today: Gemini's probabilities after its own learned correction. Past days: raw (honest record).
     const gemini = buildGeminiParlays(date, todayKept, analyses, await getGeminiModel());
     const geminiRecord: Record<string, { won: number; lost: number; pending: number }> = {};
@@ -95,7 +85,7 @@ export async function GET(req: NextRequest) {
         geminiRecord[p.name] ??= { won: 0, lost: 0, pending: 0 };
         geminiRecord[p.name][p.status]++;
       }
-      const { parlays } = buildDailyParlays(d, kept);
+      const { parlays } = buildDailyParlays(d, kept, undefined, { news: analyses });
       if (parlays.length === 0) continue;
       days.push({ date: d, results: parlays.map(p => ({ name: p.name, status: p.status, combinedOdds: p.combinedOdds })) });
       for (const p of parlays) {

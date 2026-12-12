@@ -19,6 +19,8 @@ type Leg = {
   learned?: boolean;
   /** Gemini parlays only: the engine picks the same outcome for this match. */
   agree?: boolean;
+  /** Cross-check against head-to-head, team strength and news. */
+  check?: { ok: boolean; summary: string };
   priceSource: "bookmaker" | "from-1x2";
   book: string | null;
   result: "won" | "lost" | "pending";
@@ -148,6 +150,11 @@ function ParlayGrid({ parlays, record, ai = false }: { parlays: Parlay[]; record
                       >{Math.round(l.winChance * 100)}%{l.learned ? " AI" : ""}</span>
                     </span>
                   </div>
+                  {l.check?.summary && (
+                    <div className="text-[10px] text-muted-foreground mt-0.5" title="Cross-check: ✓ supports · ✗ against · · no clear signal">
+                      {l.check.summary}
+                    </div>
+                  )}
                 </div>
               ))}
             </CardContent>
@@ -192,11 +199,13 @@ export function DailyParlays({ date }: { date: string }) {
       <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground flex gap-2">
         <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
         <div>
-          Built every day with <b>few matches at good odds</b> — every extra leg is another chance to lose, so each
-          parlay has at most 3 matches and no tiny-odds filler. Banker Double: the 2 strongest picks at 1.30–2.00.
-          Value Treble: the 3 best-value picks at 1.45–2.40. Odds-5 Parlay: 2–3 picks at bigger odds, the combination
-          most likely to win. Real bookmaker odds only (double chance priced from the real 1X2 odds, marked <sup>1X2</sup>),
-          one parlay per match. <b>Win chance</b> blends our model with the bookmaker&apos;s odds. Not guaranteed winners.
+          Built every day with <b>few matches at good odds</b> — at most 3 matches per parlay, no tiny-odds filler.
+          Every pick is <b>cross-checked</b> first: the head-to-head record must back it; with no clear
+          head-to-head, team strength (recent form) and the latest news (injuries, line-ups) must back it instead —
+          picks the evidence doesn&apos;t support are left out. The checks are shown under each pick
+          (✓ supports, ✗ against). Banker Double: 2 picks at 1.30–2.00. Value Treble: 3 best-value picks at
+          1.45–2.40. Odds-5 Parlay: 2–3 picks at bigger odds. Real bookmaker odds only (double chance priced from
+          the real 1X2 odds, marked <sup>1X2</sup>). Not guaranteed winners.
           {note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{note}</span> : null}
         </div>
       </div>
