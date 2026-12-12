@@ -51,9 +51,6 @@ export async function GET(req: NextRequest) {
       select: SELECT,
       orderBy: { kickoffUtc: "asc" },
     })) as unknown as DPMatch[];
-    // Win chances use the self-learning model where it has proven better than
-    // the raw engine. Past days below are rebuilt WITHOUT it, so the track
-    // record isn't flattered by a model that has already seen those results.
     const model = await getOutcomeModel();
     // One copy per fixture, so the same game can't appear twice in a parlay.
     const todayKept = dedupeForDisplay(today).kept;
@@ -72,7 +69,9 @@ export async function GET(req: NextRequest) {
     const record: Record<string, { won: number; lost: number; pending: number }> = {};
     const analyses = await loadAnalyses([...todayKept, ...past].map(m => m.id));
     // Engine parlays: every leg cross-checked (H2H → team strength + news from Gemini's analyses).
-    const built = buildDailyParlays(date, todayKept, model, { news: analyses });
+    // Backtest-led setup: win chance = bookmaker probability (no model blend),
+    // best-of-many-bookmakers prices only, every leg cross-checked.
+    const built = buildDailyParlays(date, todayKept, undefined, { news: analyses });
     // Today: Gemini's probabilities after its own learned correction. Past days: raw (honest record).
     const gemini = buildGeminiParlays(date, todayKept, analyses, await getGeminiModel());
     const geminiRecord: Record<string, { won: number; lost: number; pending: number }> = {};
