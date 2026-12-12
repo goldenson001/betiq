@@ -183,12 +183,21 @@ function makeParlay(id: string, name: string, description: string, legs: DPLeg[]
 }
 
 /**
- * Build the day's parlays. Always returns parlays when at least two matches
- * have a usable leg: the odds floor is relaxed step by step if needed.
+ * Build the day's parlays — FEW legs at good odds, not many tiny ones.
  *
- * Every match is used in ONE parlay only, so a single bad result can't sink
- * several parlays at once: the Double takes the 2 strongest picks, the Treble
- * the next 3, and the Accumulator is built from the picks that are left.
+ * Every extra leg multiplies in another chance to lose, so each parlay has at
+ * most 3 matches, and legs are chosen for strong value at decent prices
+ * instead of stacking 1.20 favourites:
+ *
+ *   Banker Double     2 legs, odds 1.30–2.00 each, the highest win chances
+ *   Value Treble      3 legs, odds 1.45–2.40, ranked by value
+ *                     (win chance × odds), win chance ≥ 55%
+ *   Odds-5 Parlay     2 or 3 legs, odds 1.70–3.20 each, combined ≈ 4.5–9:
+ *                     the combination with the highest chance of winning,
+ *                     so 2 legs are used whenever 2 can reach the target
+ *
+ * Every match is used in ONE parlay only. When a day is short of matches the
+ * limits are relaxed step by step (and a note says so).
  */
 export function buildDailyParlays(
   date: string,
@@ -199,54 +208,83 @@ export function buildDailyParlays(
 ): { parlays: DPParlay[]; poolSize: number; note: string | null } {
   const mw = Math.min(1, Math.max(0, opts?.modelWeight ?? 0.5));
   const all = matches.flatMap(m => legsForMatch(m, model, mw));
+  const used = new Set<string>();
+  const ev = (l: DPLeg) => l.winChance * l.odds; // expected return per 1 staked
+  const notes: string[] = [];
 
-  let pool: DPLeg[] = [];
-  let note: string | null = null;
-  for (const minOdds of [1.2, 1.12, 1.01]) {
+  /** Best leg per unused match that passes `ok`, sorted by `score` (highest first). */
+  const candidates = (ok: (l: DPLeg) => boolean, score: (l: DPLeg) => number): DPLeg[] => {
     const best = new Map<string, DPLeg>();
     for (const l of all) {
-      if (l.odds < minOdds || l.odds > 2.6 || l.winChance < 0.5) continue;
+      if (used.has(l.matchId) || !ok(l)) continue;
       const cur = best.get(l.matchId);
-      // Prefer a real bookmaker price; a double chance priced from the 1X2
-      // odds is used only when it is clearly more likely to win (+5 pts).
-      const score = (x: DPLeg) => x.winChance + (x.priceSource === "bookmaker" ? 0.05 : 0);
       if (!cur || score(l) > score(cur)) best.set(l.matchId, l);
     }
-    pool = [...best.values()].sort((a, b) => b.winChance - a.winChance || b.odds - a.odds);
-    // 8 different matches are needed for all three parlays (2 + 3 + 3).
-    if (pool.length >= 8) break;
-    if (minOdds > 1.01) note = "Few matches today — lower-priced legs were allowed so more parlays could be built.";
-  }
+    return [...best.values()].sort((a, b) => score(b) - score(a) || b.odds - a.odds);
+  };
+  /** First set of limits that yields `n` legs; earlier limits are stricter. */
+  const pick = (n: number, tiers: { ok: (l: DPLeg) => boolean; score: (l: DPLeg) => number }[], label: string): DPLeg[] | null => {
+    for (let t = 0; t < tiers.length; t++) {
+      const c = candidates(tiers[t].ok, tiers[t].score);
+      if (c.length >= n) {
+        if (t > 0) notes.push(`${label}: limits relaxed — few matches fit today.`);
+        const legs = c.slice(0, n);
+        legs.forEach(l => used.add(l.matchId));
+        return legs;
+      }
+    }
+    return null;
+  };
 
   const parlays: DPParlay[] = [];
   const tag = date.replace(/-/g, "");
-  // Hand out matches in order of strength; each match goes to one parlay only.
-  let next = 0;
-  if (pool.length - next >= 2) {
-    parlays.push(makeParlay(`dp-${tag}-double`, "Banker Double",
-      "The 2 picks most likely to win today.", pool.slice(next, next + 2)));
-    next += 2;
-  }
-  if (pool.length - next >= 3) {
-    parlays.push(makeParlay(`dp-${tag}-treble`, "Safe Treble",
-      "The next 3 strongest picks — different matches from the Double.", pool.slice(next, next + 3)));
-    next += 3;
-  }
-  if (pool.length - next >= 3) {
-    const legs: DPLeg[] = [];
-    let odds = 1;
-    for (const l of pool.slice(next)) {
-      legs.push(l);
-      odds *= l.odds;
-      if (legs.length >= 3 && odds >= 5) break;
-      if (legs.length >= 8) break;
+  const bonus = (l: DPLeg) => (l.priceSource === "bookmaker" ? 0.02 : 0);
+
+  // 1. Banker Double — the two most likely winners at a worthwhile price.
+  const dbl = pick(2, [
+    { ok: l => l.odds >= 1.3 && l.odds <= 2.0 && l.winChance >= 0.65, score: l => l.winChance + bonus(l) },
+    { ok: l => l.odds >= 1.25 && l.odds <= 2.2 && l.winChance >= 0.6, score: l => l.winChance + bonus(l) },
+    { ok: l => l.odds >= 1.15 && l.winChance >= 0.55, score: l => l.winChance + bonus(l) },
+  ], "Banker Double");
+  if (dbl) parlays.push(makeParlay(`dp-${tag}-double`, "Banker Double",
+    "Two strong picks at a worthwhile price (each 1.30–2.00).", dbl));
+
+  // 2. Value Treble — three picks with the best value at decent odds.
+  const tre = pick(3, [
+    { ok: l => l.odds >= 1.45 && l.odds <= 2.4 && l.winChance >= 0.55 && ev(l) >= 0.97, score: l => ev(l) + bonus(l) },
+    { ok: l => l.odds >= 1.35 && l.odds <= 2.6 && l.winChance >= 0.5, score: l => ev(l) + bonus(l) },
+    { ok: l => l.odds >= 1.2 && l.winChance >= 0.5, score: l => ev(l) + bonus(l) },
+  ], "Value Treble");
+  if (tre) parlays.push(makeParlay(`dp-${tag}-treble`, "Value Treble",
+    "Three different matches with the best value at decent odds (1.45–2.40) — no tiny-odds filler.", tre));
+
+  // 3. Odds-5 Parlay — 2 or 3 legs reaching ~5, the combination most likely to win.
+  for (const [minO, maxO, minWin] of [[1.7, 3.2, 0.42], [1.5, 3.6, 0.38]] as const) {
+    const c = candidates(l => l.odds >= minO && l.odds <= maxO && l.winChance >= minWin && ev(l) >= 0.95, l => ev(l)).slice(0, 10);
+    const found: { legs: DPLeg[] | null; p: number } = { legs: null, p: 0 };
+    const consider = (legs: DPLeg[]) => {
+      const o = legs.reduce((x, l) => x * l.odds, 1);
+      if (o < (legs.length === 2 ? 4.5 : 5) || o > 9) return;
+      const p = legs.reduce((x, l) => x * l.winChance, 1);
+      if (p > found.p) { found.p = p; found.legs = legs; }
+    };
+    for (let a = 0; a < c.length; a++) for (let b2 = a + 1; b2 < c.length; b2++) {
+      consider([c[a], c[b2]]);
+      for (let d = b2 + 1; d < c.length; d++) consider([c[a], c[b2], c[d]]);
     }
-    if (odds >= 3) {
-      parlays.push(makeParlay(`dp-${tag}-acca`, "Odds-5 Accumulator",
-        "The strongest remaining picks (no match from the Double or Treble), added until the combined odds reach about 5.", legs));
+    if (found.legs) {
+      if (minO < 1.7) notes.push("Odds-5 Parlay: limits relaxed — few matches fit today.");
+      const legs = found.legs;
+      legs.forEach(l => used.add(l.matchId));
+      parlays.push(makeParlay(`dp-${tag}-acca`, "Odds-5 Parlay",
+        `${legs.length} picks at bigger odds (combined about 5) — the combination most likely to win, so as few matches as possible.`, legs));
+      break;
     }
   }
-  if (pool.length < 2) note = "Not enough priced matches today to build a parlay.";
-  else if (parlays.length < 3 && !note) note = "Not enough different matches today for all three parlays — each match is only used once.";
-  return { parlays, poolSize: pool.length, note };
+
+  const poolSize = new Set(all.map(l => l.matchId)).size;
+  let note: string | null = notes.length ? notes.join(" ") : null;
+  if (parlays.length === 0) note = "Not enough priced matches today to build a parlay.";
+  else if (parlays.length < 3) note = `${note ? note + " " : ""}Not enough strong picks today for all three parlays — no weak legs were added to fill them.`;
+  return { parlays, poolSize, note };
 }
