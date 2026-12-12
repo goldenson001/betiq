@@ -4,6 +4,9 @@
  * Independence from the engine:
  *   - Gemini never sees the engine's picks (lib/ai/match-analysis), and its
  *     daily run chooses matches on its own (lib/app/api/ai/daily).
+ *   - Gemini is given the bookmaker's probabilities and compares them with its
+ *     own view before deciding; a pick only enters a parlay if Gemini's final
+ *     chance is not below the bookmaker's (MAX_BELOW_BOOKMAKER).
  *   - Win chance = Gemini's OWN probability, corrected by its own past
  *     results once that correction has proven itself (lib/ai/gemini-learning).
  *     It is NOT blended with the engine, nor with the bookmaker.
@@ -21,6 +24,10 @@
 import { buildDailyParlays, type DPMatch, type DPParlay } from "@/lib/daily-parlays/builder";
 import type { MatchAnalysis } from "./match-analysis";
 import { calibrateGemini, type GeminiModel } from "./gemini-learning";
+import { impliedProb } from "@/lib/odds/real-odds";
+
+/** A Gemini pick may go into a parlay only if Gemini is at least this close to the bookmaker's probability (or above it). */
+const MAX_BELOW_BOOKMAKER = 0.02;
 
 const PARLAY_MARKETS = ["1x2", "double_chance", "ou25"];
 
@@ -31,9 +38,10 @@ export function buildGeminiParlays(
   matches: DPMatch[],
   analyses: Map<string, MatchAnalysis>,
   model?: GeminiModel | null,
-): { parlays: GeminiParlay[]; poolSize: number; note: string | null; analysed: number; eligible: number; learned: number } {
+): { parlays: GeminiParlay[]; poolSize: number; note: string | null; analysed: number; eligible: number; learned: number; belowMarket: number } {
   const eligible = matches.filter(m => !!(m.oddsJson || m.bestBookOddsJson));
   let learned = 0;
+  let belowMarket = 0;
   const withAi = matches
     .filter(m => analyses.has(m.id))
     .map(m => {
@@ -46,6 +54,15 @@ export function buildGeminiParlays(
             const c = calibrateGemini(model, p, m);
             if (c !== null) learned++;
             return { market: p.market, selection: p.selection, probability: c ?? p.probability, coverage: "real" };
+          })
+          // Compare with the bookmaker: only picks where Gemini's final chance is
+          // at or above the bookmaker's margin-free probability (Gemini agrees
+          // with the market or sees value) — never picks it rates below the market.
+          .filter(p => {
+            const bq = impliedProb(p.market, p.selection, m);
+            if (bq === null) return true; // no price → the builder drops it anyway
+            if (p.probability < bq - MAX_BELOW_BOOKMAKER) { belowMarket++; return false; }
+            return true;
           }),
         enginePicks: m.predictions,
       };
@@ -70,5 +87,5 @@ export function buildGeminiParlays(
   if (withAi.length === 0) note = "Gemini hasn't analysed today's matches yet — it runs automatically twice a day (and you can analyse a match from its details).";
   else if (withAi.length < eligible.length) note = `${note ? note + " " : ""}Built from the ${withAi.length} of ${eligible.length} priced matches Gemini has analysed so far.`;
 
-  return { parlays, poolSize: built.poolSize, note, analysed: withAi.length, eligible: eligible.length, learned };
+  return { parlays, poolSize: built.poolSize, note, analysed: withAi.length, eligible: eligible.length, learned, belowMarket };
 }

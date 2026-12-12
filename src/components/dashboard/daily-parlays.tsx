@@ -16,6 +16,8 @@ type Leg = {
   label: string;
   odds: number;
   winChance: number;
+  /** Bookmaker's margin-free probability for this pick. */
+  marketProb?: number;
   learned?: boolean;
   /** Gemini parlays only: the engine picks the same outcome for this match. */
   agree?: boolean;
@@ -152,8 +154,10 @@ function ParlayGrid({ parlays, record, ai = false }: { parlays: Parlay[]; record
                       {l.priceSource === "from-1x2" && <sup className="text-[8px] text-muted-foreground ml-0.5">1X2</sup>}
                       {" · "}<span
                         className={l.learned ? "text-violet-500" : "text-muted-foreground"}
-                        title={ai ? "Win chance: Gemini's own probability (after its learned correction)" : l.learned ? "Win chance from the self-learning model (trained on past results)" : "Win chance: half model, half bookmaker"}
-                      >{Math.round(l.winChance * 100)}%{l.learned ? " AI" : ""}</span>
+                        title={ai ? "Gemini's final chance (G) compared with the bookmaker's probability (B)" : "Win chance: the bookmaker's own probability (best prices)"}
+                      >{ai && l.marketProb !== undefined
+                          ? <>G {Math.round(l.winChance * 100)}% · B {Math.round(l.marketProb * 100)}%</>
+                          : <>{Math.round(l.winChance * 100)}%{l.learned ? " AI" : ""}</>}</span>
                     </span>
                   </div>
                   {l.check?.summary && (
@@ -240,7 +244,9 @@ export function DailyParlays({ date }: { date: string }) {
               Made by Gemini on its own every day, independently of our engine: Gemini never sees the engine&apos;s
               picks and chooses its matches itself. Same safety frame as above (same markets, real bookmaker odds only,
               one match per parlay), but the <b>win chance is Gemini&apos;s own probability</b>, corrected by what it has
-              learned from its past mistakes. <b>Engine agrees</b> is shown only for comparison — it plays no part in the choice.
+              learned from its past mistakes. Gemini sees the bookmaker&apos;s probabilities and compares them with its
+              own view first; a pick only enters its parlays when Gemini rates it at least as likely as the bookmaker
+              (shown as <b>G</b> Gemini vs <b>B</b> bookmaker). <b>Engine agrees</b> is shown only for comparison — it plays no part in the choice.
               {gemini.learned ? <span className="block mt-1">{gemini.learned} of today&apos;s Gemini picks are corrected by its own learning.</span> : null}
               {gemini.note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{gemini.note}</span> : null}
             </div>

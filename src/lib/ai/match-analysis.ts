@@ -15,7 +15,7 @@
 
 import { db } from "@/lib/db";
 import { callGemini, extractJson, geminiConfigured, GeminiError } from "./gemini";
-import { oddsView } from "@/lib/odds/real-odds";
+import { oddsView, impliedProb } from "@/lib/odds/real-odds";
 import { getGeminiModel, lessonsForPrompt } from "./gemini-learning";
 
 export const AI_KEY_PREFIX = "gemini:match:";
@@ -29,6 +29,10 @@ export type AiPick = {
   market: AiMarket;
   selection: string; // engine format: 1/X/2, 1X/X2/12, "<Team> DNB", over/under, yes/no
   probability: number;
+  /** Gemini's own view before comparing with the bookmaker. */
+  ownProbability?: number | null;
+  /** Bookmaker's margin-free probability for this pick (best prices), computed by the site. */
+  bookmakerProbability?: number | null;
   confidence: "high" | "medium" | "low";
   reason: string;
   odds: number | null;
@@ -74,6 +78,25 @@ async function loadMatch(id: string) {
 }
 type LoadedMatch = NonNullable<Awaited<ReturnType<typeof loadMatch>>>;
 
+/** The bookmakers' own (margin-free) probabilities for each market, as prompt lines. */
+function bookieBlock(m: LoadedMatch): string {
+  const pc = (market: string, sel: string) => {
+    const q = impliedProb(market, sel, m);
+    return q === null ? null : `${Math.round(q * 1000) / 10}%`;
+  };
+  const line = (label: string, items: [string, string, string][]) => {
+    const parts = items.map(([market, sel, name]) => { const v = pc(market, sel); return v ? `${name} ${v}` : null; }).filter(Boolean);
+    return parts.length ? `- ${label}: ${parts.join(", ")}` : null;
+  };
+  const lines = [
+    line("1x2", [["1x2", "1", "\"1\" (home win)"], ["1x2", "X", "\"X\" (draw)"], ["1x2", "2", "\"2\" (away win)"]]),
+    line("double_chance", [["double_chance", "1X", "\"1X\""], ["double_chance", "X2", "\"X2\""], ["double_chance", "12", "\"12\""]]),
+    line("dnb", [["dnb", `${m.homeTeam} DNB`, "\"home\" (draw = stake back, counted as not lost)"], ["dnb", `${m.awayTeam} DNB`, "\"away\""]]),
+    line("ou25", [["ou25", "over", "\"over\""], ["ou25", "under", "\"under\""]]),
+  ].filter(Boolean);
+  return lines.length ? lines.join("\n") : "- (no bookmaker prices available)";
+}
+
 function buildPrompt(m: LoadedMatch, lessons: string): string {
   const odds = parse(m.oddsJson), best = parse(m.bestBookOddsJson);
   return `Match: ${m.homeTeam} (home) v ${m.awayTeam} (away)
@@ -89,16 +112,25 @@ Best prices across bookmakers (1X2, over/under 2.5): ${short(best, 500)}
 Injuries: ${short(parse(m.injuriesJson), 1200)}
 Weather: ${short(parse(m.weatherJson), 200)}
 
+Bookmaker probabilities (bookmaker margin removed, best prices across bookmakers):
+${bookieBlock(m)}
+
 ${lessons ? lessons + "\n\n" : ""}Task:
 1. Search for the latest team news for this match (injuries, suspensions, expected line-ups, motivation).
-2. Give your own probability for the most likely outcome in each of these markets:
+2. For the most likely outcome in each of these markets:
    1x2 (selection "1", "X" or "2"), double_chance ("1X", "X2" or "12"), dnb ("home" or "away"),
-   ou15 / ou25 / ou35 ("over" or "under"), btts ("yes" or "no").
-3. Pick at most one best bet, only if you see real value at the given odds; otherwise null.
+   ou15 / ou25 / ou35 ("over" or "under"), btts ("yes" or "no"):
+   a. Form your OWN probability from the evidence (news, form, head-to-head, injuries) — "ownProbability".
+   b. Compare it with the bookmaker probability above (where given) — "bookmakerProbability".
+   c. Decide your final "probability". Bookmakers are usually well-informed: stay close to their number
+      unless you have a concrete reason to differ, and say that reason in "reason". Differences of more than
+      about 8 percentage points need strong evidence.
+3. Pick at most one best bet, only where your final probability is clearly above the bookmaker's
+   (real value); otherwise null.
 
 Return JSON exactly like:
 {"summary":"2-4 sentences","keyFactors":["...","..."],
- "picks":[{"market":"1x2","selection":"1","probability":0.55,"confidence":"medium","reason":"one sentence"}],
+ "picks":[{"market":"1x2","selection":"1","ownProbability":0.58,"bookmakerProbability":0.52,"probability":0.55,"confidence":"medium","reason":"one sentence, incl. why you differ from the bookmaker"}],
  "bestBet":{"market":"double_chance","selection":"1X","reason":"one sentence"} or null,
  "avoid":["markets or picks to avoid and why"],"riskNote":"one sentence"}`;
 }
@@ -118,7 +150,7 @@ function normSelection(market: string, sel: string, m: LoadedMatch): string | nu
 
 type RawOut = {
   summary?: string; keyFactors?: string[]; riskNote?: string; avoid?: string[];
-  picks?: { market?: string; selection?: string; probability?: number; confidence?: string; reason?: string }[];
+  picks?: { market?: string; selection?: string; probability?: number; ownProbability?: number; confidence?: string; reason?: string }[];
   bestBet?: { market?: string; selection?: string; reason?: string } | null;
 };
 
@@ -134,9 +166,14 @@ function sanitize(raw: RawOut, m: LoadedMatch): Omit<MatchAnalysis, "matchId" | 
     if (!selection || !(prob > 0 && prob < 1)) continue;
     seen.add(market);
     const o = oddsView({ market, selection, probability: prob, bookOdds: null, edge: null }, m);
+    let own = Number(p.ownProbability);
+    if (own > 1 && own <= 100) own = own / 100;
+    const bq = impliedProb(market, selection, m);
     picks.push({
       market, selection,
       probability: Math.round(prob * 1000) / 1000,
+      ownProbability: own > 0 && own < 1 ? Math.round(own * 1000) / 1000 : null,
+      bookmakerProbability: bq === null ? null : Math.round(bq * 1000) / 1000,
       confidence: (["high", "medium", "low"].includes(String(p.confidence)) ? p.confidence : "medium") as AiPick["confidence"],
       reason: String(p.reason ?? "").slice(0, 300),
       odds: o.oddsSource === "estimated" ? null : o.bookOdds,

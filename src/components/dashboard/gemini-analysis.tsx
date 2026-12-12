@@ -8,6 +8,8 @@ import { marketLabel, selectionLabel } from "@/lib/dashboard/format";
 type Pick = {
   market: string; selection: string; probability: number; confidence: "high" | "medium" | "low";
   reason: string; odds: number | null; oddsSource: string; edge: number | null;
+  ownProbability?: number | null;
+  bookmakerProbability?: number | null;
   /** Gemini's probability after learning from its own past mistakes (null = not enough history yet). */
   calibrated?: number | null;
 };
@@ -114,6 +116,16 @@ export function GeminiAnalysis({ matchId }: { matchId: string }) {
                     </div>
                     <div className="text-xs sm:text-sm font-semibold">{selectionLabel(p.market, p.selection)}</div>
                     {p.reason && <div className="text-[11px] text-muted-foreground">{p.reason}</div>}
+                    {p.bookmakerProbability !== null && p.bookmakerProbability !== undefined && (
+                      <div className="text-[10px] text-muted-foreground mt-0.5">
+                        {p.ownProbability ? <>Own view {Math.round(p.ownProbability * 100)}% · </> : null}
+                        Bookmaker {Math.round(p.bookmakerProbability * 100)}% · Final {Math.round(p.probability * 100)}%
+                        {" "}
+                        <span className={p.probability >= p.bookmakerProbability ? "text-emerald-500" : "text-rose-500"}>
+                          ({p.probability >= p.bookmakerProbability ? "+" : ""}{Math.round((p.probability - p.bookmakerProbability) * 100)} pts vs bookmaker)
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Odds</div>
