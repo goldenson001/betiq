@@ -8,6 +8,8 @@ import { marketLabel, selectionLabel } from "@/lib/dashboard/format";
 type Pick = {
   market: string; selection: string; probability: number; confidence: "high" | "medium" | "low";
   reason: string; odds: number | null; oddsSource: string; edge: number | null;
+  /** Gemini's probability after learning from its own past mistakes (null = not enough history yet). */
+  calibrated?: number | null;
 };
 type Analysis = {
   generatedAt: string; model: string; summary: string; keyFactors: string[]; picks: Pick[];
@@ -120,6 +122,11 @@ export function GeminiAnalysis({ matchId }: { matchId: string }) {
                   <div className="text-right shrink-0 w-10">
                     <div className="text-[9px] uppercase tracking-wider text-violet-500">Gemini</div>
                     <div className="text-sm font-bold tabular-nums">{Math.round(p.probability * 100)}%</div>
+                    {p.calibrated !== null && p.calibrated !== undefined && Math.abs(p.calibrated - p.probability) >= 0.01 && (
+                      <div className="text-[10px] tabular-nums text-violet-500" title="After learning from Gemini's own past mistakes">
+                        → {Math.round(p.calibrated * 100)}%
+                      </div>
+                    )}
                     {p.edge !== null && (
                       <div className={cn("text-[10px] tabular-nums", p.edge > 0 ? "text-emerald-500" : "text-rose-500")}>
                         {p.edge > 0 ? "+" : ""}{(p.edge * 100).toFixed(1)}%

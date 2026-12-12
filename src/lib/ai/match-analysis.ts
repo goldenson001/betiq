@@ -1,10 +1,10 @@
 /**
  * Gemini match analysis — an extra AI analyst on top of the existing engine.
  *
- * For one match it gives Gemini everything the site knows (form, head-to-head,
- * real bookmaker odds, injuries, weather, the engine's picks and the
- * self-learning model's corrected chances) and lets it check the latest news
- * with Google Search. Gemini returns a short analysis plus its own picks with
+ * For one match it gives Gemini the raw match data (form, head-to-head, real
+ * bookmaker odds, injuries, weather) plus Gemini's OWN lessons from past
+ * mistakes, and lets it check the latest news with Google Search. It does not
+ * see the engine's picks, so its view stays independent. Gemini returns a short analysis plus its own picks with
  * probabilities, which are priced with the real odds (lib/odds/real-odds).
  *
  * Nothing in the engine or the stored predictions changes. Analyses are cached
@@ -16,7 +16,7 @@
 import { db } from "@/lib/db";
 import { callGemini, extractJson, geminiConfigured, GeminiError } from "./gemini";
 import { oddsView } from "@/lib/odds/real-odds";
-import { getOutcomeModel, learnView } from "@/lib/learning/outcome-model";
+import { getGeminiModel, lessonsForPrompt } from "./gemini-learning";
 
 export const AI_KEY_PREFIX = "gemini:match:";
 const CACHE_HOURS = 6;
@@ -74,16 +74,7 @@ async function loadMatch(id: string) {
 }
 type LoadedMatch = NonNullable<Awaited<ReturnType<typeof loadMatch>>>;
 
-function buildPrompt(m: LoadedMatch, model: Awaited<ReturnType<typeof getOutcomeModel>>): string {
-  const engine = m.predictions
-    .filter(p => (AI_MARKETS as readonly string[]).includes(p.market))
-    .map(p => {
-      const o = oddsView(p, m);
-      const l = learnView(p, m, model, o.bookOdds);
-      return `- ${p.market} ${p.selection}: engine ${Math.round(p.probability * 100)}%` +
-        (l.learnedProb !== null ? `, corrected by past results ${Math.round(l.learnedProb * 100)}%` : "") +
-        (o.bookOdds ? `, odds ${o.bookOdds} (${o.oddsSource})` : "");
-    }).join("\n");
+function buildPrompt(m: LoadedMatch, lessons: string): string {
   const odds = parse(m.oddsJson), best = parse(m.bestBookOddsJson);
   return `Match: ${m.homeTeam} (home) v ${m.awayTeam} (away)
 Competition: ${m.league?.name ?? "unknown"} (${m.league?.country ?? ""})
@@ -98,10 +89,7 @@ Best prices across bookmakers (1X2, over/under 2.5): ${short(best, 500)}
 Injuries: ${short(parse(m.injuriesJson), 1200)}
 Weather: ${short(parse(m.weatherJson), 200)}
 
-Our engine's picks:
-${engine || "(none)"}
-
-Task:
+${lessons ? lessons + "\n\n" : ""}Task:
 1. Search for the latest team news for this match (injuries, suspensions, expected line-ups, motivation).
 2. Give your own probability for the most likely outcome in each of these markets:
    1x2 (selection "1", "X" or "2"), double_chance ("1X", "X2" or "12"), dnb ("home" or "away"),
@@ -199,8 +187,9 @@ export async function analyzeMatch(matchId: string, opts?: { generate?: boolean;
   if (started) return { analysis: null, status: "locked" };
   if (!geminiConfigured()) return { analysis: null, status: "not-configured" };
 
-  const model = await getOutcomeModel();
-  const prompt = buildPrompt(m, model);
+  // Gemini works independently: it never sees the engine's picks, only the
+  // match data and its OWN past mistakes (lib/ai/gemini-learning).
+  const prompt = buildPrompt(m, lessonsForPrompt(await getGeminiModel()));
   let res;
   try {
     res = await callGemini({ system: SYSTEM, prompt, search: true });

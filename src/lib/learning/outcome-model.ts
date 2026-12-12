@@ -72,7 +72,7 @@ type MatchLike = {
   leagueId?: string | null;
 };
 
-type Sample = { y: number; x: number[]; wt: number; league: string | null; p: number; date: string };
+export type Sample = { y: number; x: number[]; wt: number; league: string | null; p: number; date: string };
 
 const sig = (z: number) => 1 / (1 + Math.exp(-z));
 const logit = (p: number) => {
@@ -82,7 +82,7 @@ const logit = (p: number) => {
 const dot = (a: number[], b: number[]) => a.reduce((s, v, i) => s + v * b[i], 0);
 const r4 = (x: number) => Math.round(x * 10000) / 10000;
 
-function features(probability: number, market: string, selection: string, m: MatchLike): number[] {
+export function features(probability: number, market: string, selection: string, m: MatchLike): number[] {
   const q = impliedProb(market, selection, m);
   return q === null ? [1, logit(probability), 0, 0] : [1, logit(probability), logit(q), 1];
 }
@@ -149,7 +149,7 @@ function fitLeagues(samples: Sample[], w: number[]): Record<string, number> {
   return out;
 }
 
-const predict = (w: number[], league: Record<string, number>, s: { x: number[]; league: string | null }) =>
+export const predict = (w: number[], league: Record<string, number>, s: { x: number[]; league: string | null }) =>
   sig(dot(w, s.x) + (s.league ? league[s.league] ?? 0 : 0));
 
 const brier = (ss: Sample[], f: (s: Sample) => number) =>
@@ -170,7 +170,7 @@ function overconfidence(ss: Sample[]) {
   return out;
 }
 
-function trainMarket(market: string, all: Sample[]): MarketModel {
+export function trainMarket(market: string, all: Sample[]): MarketModel {
   const n = all.length;
   const hitRate = all.reduce((a, s) => a + s.y, 0) / n;
   const claimed = all.reduce((a, s) => a + s.p, 0) / n;

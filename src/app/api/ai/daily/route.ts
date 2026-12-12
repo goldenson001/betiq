@@ -1,8 +1,8 @@
 /**
  * GET /api/ai/daily — Gemini analyses today's matches on its own (cron, twice a day)
  * so it can build its daily parlays (lib/ai/gemini-parlays) like the engine.
- * Order: matches in the engine's own parlays first, then other matches with
- * real 1X2 prices (the only ones a parlay can use), then the rest; earliest
+ * Gemini chooses on its own (not from the engine's parlays): matches with real
+ * 1X2 prices first (the only ones a parlay can use), then the rest; earliest
  * kick-off first. Stops before the time limit and skips matches already
  * analysed, so the second run picks up where the first stopped.
  */
@@ -13,7 +13,6 @@ import { brusselsDateString } from "@/lib/time/brussels";
 import { analyzeMatch, AI_KEY_PREFIX } from "@/lib/ai/match-analysis";
 import { geminiConfigured } from "@/lib/ai/gemini";
 import { dedupeForDisplay } from "@/lib/dedupe-view";
-import { buildDailyParlays, type DPMatch } from "@/lib/daily-parlays/builder";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -39,10 +38,9 @@ export async function GET() {
     orderBy: { kickoffUtc: "asc" },
   });
   const kept = dedupeForDisplay(all).kept;
-  const inEngineParlays = new Set(
-    buildDailyParlays(date, kept as unknown as DPMatch[]).parlays.flatMap(p => p.legs.map(l => l.matchId)),
-  );
-  const rank = (m: (typeof kept)[number]) => (inEngineParlays.has(m.id) ? 0 : m.oddsJson || m.bestBookOddsJson ? 1 : 2);
+  // Independent of the engine: Gemini picks its own matches — those with real
+  // 1X2 prices first (the only ones a parlay can use), earliest kick-off first.
+  const rank = (m: (typeof kept)[number]) => (m.oddsJson || m.bestBookOddsJson ? 0 : 1);
   const matches = [...kept].sort((a, b) => rank(a) - rank(b) || +a.kickoffUtc - +b.kickoffUtc);
   const done = new Set((await db.modelState.findMany({
     where: { key: { in: matches.map(m => AI_KEY_PREFIX + m.id) } }, select: { key: true },

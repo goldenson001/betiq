@@ -15,6 +15,7 @@ import { buildDailyParlays, type DPMatch } from "@/lib/daily-parlays/builder";
 import { dedupeForDisplay } from "@/lib/dedupe-view";
 import { getOutcomeModel } from "@/lib/learning/outcome-model";
 import { buildGeminiParlays } from "@/lib/ai/gemini-parlays";
+import { getGeminiModel } from "@/lib/ai/gemini-learning";
 import { AI_KEY_PREFIX, type MatchAnalysis } from "@/lib/ai/match-analysis";
 
 /** Stored Gemini analyses for these matches (frozen at kick-off). */
@@ -82,7 +83,8 @@ export async function GET(req: NextRequest) {
     }
     const record: Record<string, { won: number; lost: number; pending: number }> = {};
     const analyses = await loadAnalyses([...todayKept, ...past].map(m => m.id));
-    const gemini = buildGeminiParlays(date, todayKept, analyses);
+    // Today: Gemini's probabilities after its own learned correction. Past days: raw (honest record).
+    const gemini = buildGeminiParlays(date, todayKept, analyses, await getGeminiModel());
     const geminiRecord: Record<string, { won: number; lost: number; pending: number }> = {};
     const days: { date: string; results: { name: string; status: string; combinedOdds: number }[] }[] = [];
     for (const d of pastDates) {
