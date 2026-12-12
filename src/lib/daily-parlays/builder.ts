@@ -90,7 +90,7 @@ function outcome(leg: { market: string; selection: string }, m: DPMatch): "won" 
 }
 
 /** All usable legs for one match (real-priced markets only). */
-function legsForMatch(m: DPMatch, model?: OutcomeModel | null, w = 0.5): DPLeg[] {
+function legsForMatch(m: DPMatch, model?: OutcomeModel | null, mw = 0.5): DPLeg[] {
   const out: DPLeg[] = [];
   const odds = parse(m.oddsJson);
   const best = parse(m.bestBookOddsJson);
@@ -125,7 +125,7 @@ function legsForMatch(m: DPMatch, model?: OutcomeModel | null, w = 0.5): DPLeg[]
         ...base, market: "1x2", selection: p1.selection,
         label: `${p1.selection} (${team} win)`,
         odds: r2(o), modelProb: p1.probability, marketProb: mp,
-        winChance: w * p1.probability + (1 - w) * mp,
+        winChance: mw * p1.probability + (1 - mw) * mp,
         priceSource: "bookmaker", book: p1.selection === "1" ? ph.book : pw.book,
         result: outcome({ market: "1x2", selection: p1.selection }, m), score: null,
       });
@@ -143,7 +143,7 @@ function legsForMatch(m: DPMatch, model?: OutcomeModel | null, w = 0.5): DPLeg[]
         ...base, market: "double_chance", selection: pdc.selection,
         label: `${pdc.selection} (${text})`,
         odds: r2(o), modelProb: pdc.probability, marketProb: mp,
-        winChance: w * pdc.probability + (1 - w) * mp,
+        winChance: mw * pdc.probability + (1 - mw) * mp,
         priceSource: "from-1x2", book: null,
         result: outcome({ market: "double_chance", selection: pdc.selection }, m), score: null,
       });
@@ -161,7 +161,7 @@ function legsForMatch(m: DPMatch, model?: OutcomeModel | null, w = 0.5): DPLeg[]
       ...base, market: "ou25", selection: pou.selection,
       label: isOver ? "Over 2.5 goals" : "Under 2.5 goals",
       odds: r2(isOver ? ov : un), modelProb: pou.probability, marketProb: mp,
-      winChance: w * pou.probability + (1 - w) * mp,
+      winChance: mw * pou.probability + (1 - mw) * mp,
       priceSource: "bookmaker", book: String((isOver ? best?.over25?.book : best?.under25?.book) ?? "bookmaker"),
       result: outcome({ market: "ou25", selection: pou.selection }, m), score: null,
     });
@@ -197,8 +197,8 @@ export function buildDailyParlays(
   /** modelWeight: share of the pick's own probability in the win chance (rest = bookmaker). Default 0.5. */
   opts?: { modelWeight?: number },
 ): { parlays: DPParlay[]; poolSize: number; note: string | null } {
-  const w = Math.min(1, Math.max(0, opts?.modelWeight ?? 0.5));
-  const all = matches.flatMap(m => legsForMatch(m, model, w));
+  const mw = Math.min(1, Math.max(0, opts?.modelWeight ?? 0.5));
+  const all = matches.flatMap(m => legsForMatch(m, model, mw));
 
   let pool: DPLeg[] = [];
   let note: string | null = null;
