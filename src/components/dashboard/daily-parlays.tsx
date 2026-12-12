@@ -89,7 +89,13 @@ function ParlayGrid({ parlays, record, ai = false }: { parlays: Parlay[]; record
                 <CardTitle className="text-sm flex items-center gap-1.5">
                   {ai ? <Sparkles className="h-4 w-4 text-violet-500" /> : <Trophy className="h-4 w-4 text-amber-500" />} {p.name}
                 </CardTitle>
-                <StatusPill status={p.status} />
+                <div className="flex items-center gap-1">
+                  {p.id.endsWith("-acca") && (
+                    <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                          title="Lost money in the 5-season backtest — small stakes only">Fun</span>
+                  )}
+                  <StatusPill status={p.status} />
+                </div>
               </div>
               <p className="text-[11px] text-muted-foreground">{p.description}</p>
               <div className="flex items-center gap-4 pt-1">
@@ -199,13 +205,13 @@ export function DailyParlays({ date }: { date: string }) {
       <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground flex gap-2">
         <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
         <div>
-          Built every day with <b>few matches at good odds</b> — at most 3 matches per parlay, no tiny-odds filler.
-          Every pick is <b>cross-checked</b> first: the head-to-head record must back it; with no clear
-          head-to-head, team strength (recent form) and the latest news (injuries, line-ups) must back it instead —
-          picks the evidence doesn&apos;t support are left out. The checks are shown under each pick
-          (✓ supports, ✗ against). Banker Double: 2 picks at 1.30–2.00. Value Treble: 3 best-value picks at
-          1.45–2.40. Odds-5 Parlay: 2–3 picks at bigger odds. Real bookmaker odds only (double chance priced from
-          the real 1X2 odds, marked <sup>1X2</sup>). Not guaranteed winners.
+          Set up from a <b>5-season backtest</b> (36,000 matches, 19 leagues). Every pick is <b>cross-checked</b>
+          (head-to-head must back it; otherwise team strength and the latest news must), uses only the
+          <b>best price across 10+ bookmakers</b>, and its win chance is the bookmaker&apos;s own probability, which
+          predicted results better than our model. <b>Banker Double</b>: the 2 most likely winners — the best
+          performer in the backtest (69% won). <b>Value Treble</b>: 3 best-value picks at 1.45–2.40.
+          <b>Odds-5 Parlay</b>: for fun with small stakes — it lost money in the backtest. Checks are shown under each
+          pick (✓ supports, ✗ against). Not guaranteed winners.
           {note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{note}</span> : null}
         </div>
       </div>
