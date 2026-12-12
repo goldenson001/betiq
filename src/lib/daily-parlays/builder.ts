@@ -22,6 +22,7 @@
  */
 
 import { learnedProbability, type OutcomeModel } from "@/lib/learning/outcome-model";
+import { crossCheck, type LegCheck, type NewsPicks } from "./cross-check";
 
 export type DPMatch = {
   id: string;
@@ -36,6 +37,9 @@ export type DPMatch = {
   oddsJson: string | null;
   bestBookOddsJson: string | null;
   leagueId?: string | null;
+  h2hJson?: string | null;
+  homeForm?: string | null;
+  awayForm?: string | null;
   league?: { name: string } | null;
   predictions: { market: string; selection: string; probability: number; coverage: string }[];
 };
@@ -60,6 +64,8 @@ export type DPLeg = {
   book: string | null;
   result: "won" | "lost" | "pending";
   score: string | null;
+  /** Cross-check against head-to-head, team strength and news (lib/daily-parlays/cross-check). */
+  check?: LegCheck;
 };
 
 export type DPParlay = {
@@ -196,18 +202,27 @@ function makeParlay(id: string, name: string, description: string, legs: DPLeg[]
  *                     the combination with the highest chance of winning,
  *                     so 2 legs are used whenever 2 can reach the target
  *
- * Every match is used in ONE parlay only. When a day is short of matches the
+ * Every leg must pass the cross-check first (lib/daily-parlays/cross-check):
+ * head-to-head must back the pick, or — without conclusive H2H — team strength
+ * and the latest news must. Every match is used in ONE parlay only. When a day is short of matches the
  * limits are relaxed step by step (and a note says so).
  */
 export function buildDailyParlays(
   date: string,
   matches: DPMatch[],
   model?: OutcomeModel | null,
-  /** modelWeight: share of the pick's own probability in the win chance (rest = bookmaker). Default 0.5. */
-  opts?: { modelWeight?: number },
-): { parlays: DPParlay[]; poolSize: number; note: string | null } {
+  /**
+   * modelWeight: share of the pick's own probability in the win chance (rest = bookmaker). Default 0.5.
+   * news: Gemini analyses by match id — the latest-news signal for the cross-check.
+   */
+  opts?: { modelWeight?: number; news?: Map<string, NewsPicks> },
+): { parlays: DPParlay[]; poolSize: number; note: string | null; rejected?: number } {
   const mw = Math.min(1, Math.max(0, opts?.modelWeight ?? 0.5));
-  const all = matches.flatMap(m => legsForMatch(m, model, mw));
+  // Every candidate leg is cross-checked (H2H, then team strength + news);
+  // legs the evidence doesn't back are never used.
+  const checked = matches.flatMap(m => legsForMatch(m, model, mw).map(l => ({ ...l, check: crossCheck(l, m, opts?.news?.get(m.id)) })));
+  const all = checked.filter(l => l.check.ok);
+  const rejected = checked.length - all.length;
   const used = new Set<string>();
   const ev = (l: DPLeg) => l.winChance * l.odds; // expected return per 1 staked
   const notes: string[] = [];
@@ -286,5 +301,5 @@ export function buildDailyParlays(
   let note: string | null = notes.length ? notes.join(" ") : null;
   if (parlays.length === 0) note = "Not enough priced matches today to build a parlay.";
   else if (parlays.length < 3) note = `${note ? note + " " : ""}Not enough strong picks today for all three parlays — no weak legs were added to fill them.`;
-  return { parlays, poolSize, note };
+  return { parlays, poolSize, note, rejected };
 }

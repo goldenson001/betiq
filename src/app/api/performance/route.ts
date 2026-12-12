@@ -23,6 +23,7 @@ import { db } from "@/lib/db";
 import { oddsView } from "@/lib/odds/real-odds";
 import { dedupeForDisplay } from "@/lib/dedupe-view";
 import { buildDailyParlays, type DPMatch } from "@/lib/daily-parlays/builder";
+import { loadAnalyses } from "@/lib/ai/analyses-store";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -60,7 +61,7 @@ export async function GET(req: NextRequest) {
       select: {
         id: true, matchDate: true, kickoffUtc: true, kickoffBrussels: true, createdAt: true,
         homeTeam: true, awayTeam: true, status: true, homeScore: true, awayScore: true,
-        htHomeScore: true, corners: true, cards: true, leagueId: true,
+        htHomeScore: true, corners: true, cards: true, leagueId: true, homeForm: true, awayForm: true,
         oddsJson: true, bestBookOddsJson: true, h2hJson: true,
         league: { select: { name: true } },
         predictions: {
@@ -74,6 +75,9 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { kickoffUtc: "asc" },
     });
+
+    // Gemini analyses = the news signal of the parlay cross-check (same as the Parlays tab).
+    const analyses = await loadAnalyses(matches.map(m => m.id));
 
     // One copy per fixture, per day.
     const byDate = new Map<string, typeof matches>();
@@ -127,7 +131,7 @@ export async function GET(req: NextRequest) {
       const dp = buildDailyParlays(date, kept.map(m => ({
         ...m,
         predictions: (m.predictions as Pick[]).filter(p => ["1x2", "double_chance", "ou25"].includes(p.market)),
-      })) as unknown as DPMatch[]).parlays.filter(p => p.status !== "pending");
+      })) as unknown as DPMatch[], undefined, { news: analyses }).parlays.filter(p => p.status !== "pending");
       const pWon = dp.filter(p => p.status === "won");
       const pProfit = dp.reduce((s, p) => s + (p.status === "won" ? p.combinedOdds - 1 : -1), 0);
 

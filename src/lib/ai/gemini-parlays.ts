@@ -52,7 +52,8 @@ export function buildGeminiParlays(
     });
 
   // modelWeight 1 → win chance is Gemini's own (corrected) probability only.
-  const built = buildDailyParlays(date, withAi, null, { modelWeight: 1 });
+  // Cross-check news signal = Gemini's own analysis (it searched the latest news).
+  const built = buildDailyParlays(date, withAi, null, { modelWeight: 1, news: analyses });
   const engineOf = new Map(withAi.map(m => [m.id, m.enginePicks]));
   const parlays: GeminiParlay[] = built.parlays.map(p => ({
     ...p,

@@ -31,7 +31,7 @@ const words = (s: string) =>
 
 const compact = (s: string) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
-function sameTeam(a: string, b: string): boolean {
+export function sameTeam(a: string, b: string): boolean {
   if (compact(a) === compact(b)) return true;
   const wa = words(a);
   const wb = words(b);
