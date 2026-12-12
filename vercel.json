@@ -22,6 +22,10 @@
     {
       "path": "/api/ai/daily",
       "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/ai/daily?run=2",
+      "schedule": "0 12 * * *"
     }
   ]
 }

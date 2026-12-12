@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { CheckCircle2, XCircle, Clock, Trophy, Info } from "lucide-react";
+import { CheckCircle2, XCircle, Clock, Trophy, Info, Sparkles } from "lucide-react";
 
 type Leg = {
   matchId: string;
@@ -17,6 +17,8 @@ type Leg = {
   odds: number;
   winChance: number;
   learned?: boolean;
+  /** Gemini parlays only: the engine picks the same outcome for this match. */
+  agree?: boolean;
   priceSource: "bookmaker" | "from-1x2";
   book: string | null;
   result: "won" | "lost" | "pending";
@@ -38,7 +40,16 @@ type Resp = {
   poolSize: number;
   note: string | null;
   record: Record<string, { won: number; lost: number; pending: number }>;
+  gemini?: {
+    parlays: Parlay[];
+    poolSize: number;
+    note: string | null;
+    analysed: number;
+    eligible: number;
+    record: Record<string, { won: number; lost: number; pending: number }>;
+  };
 };
+type Rec = Record<string, { won: number; lost: number; pending: number }>;
 
 const MARKET_SHORT: Record<string, string> = {
   "1x2": "1X2",
@@ -57,6 +68,92 @@ function StatusPill({ status }: { status: "won" | "lost" | "pending" }) {
       {status === "won" ? <CheckCircle2 className="h-3 w-3" /> : status === "lost" ? <XCircle className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
       {status === "pending" ? "Open" : status}
     </span>
+  );
+}
+
+function ParlayGrid({ parlays, record, ai = false }: { parlays: Parlay[]; record: Rec; ai?: boolean }) {
+  return (
+    <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      {parlays.map((p) => {
+        const rec = record[p.name];
+        return (
+          <Card key={p.id} className={cn(
+            p.status === "won" && "border-emerald-500/60",
+            p.status === "lost" && "border-rose-500/40",
+          )}>
+            <CardHeader className="pb-2">
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-sm flex items-center gap-1.5">
+                  {ai ? <Sparkles className="h-4 w-4 text-violet-500" /> : <Trophy className="h-4 w-4 text-amber-500" />} {p.name}
+                </CardTitle>
+                <StatusPill status={p.status} />
+              </div>
+              <p className="text-[11px] text-muted-foreground">{p.description}</p>
+              <div className="flex items-center gap-4 pt-1">
+                <div>
+                  <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Total odds</div>
+                  <div className="text-lg font-bold font-mono tabular-nums">{p.combinedOdds.toFixed(2)}</div>
+                </div>
+                <div>
+                  <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Win chance</div>
+                  <div className="text-lg font-bold tabular-nums">{Math.round(p.winChance * 100)}%</div>
+                </div>
+                {rec && (rec.won + rec.lost) > 0 && (
+                  <div title="Results of this parlay over the last 14 days">
+                    <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Last 14 days</div>
+                    <div className="text-sm font-semibold tabular-nums">
+                      <span className="text-emerald-500">{rec.won}W</span>
+                      <span className="text-muted-foreground"> / </span>
+                      <span className="text-rose-500">{rec.lost}L</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-1.5">
+              {p.legs.map((l, i) => (
+                <div key={l.matchId + l.market} className="rounded-md border border-border/50 px-2 py-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                    <span className="truncate">{i + 1}. {l.kickoff} · {l.league}</span>
+                    {l.result !== "pending" ? (
+                      <span className={cn("font-bold uppercase", l.result === "won" ? "text-emerald-500" : "text-rose-500")}>
+                        {l.result}{l.score ? ` ${l.score}` : ""}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="text-xs font-medium truncate flex items-center gap-1.5">
+                    <span className="truncate">{l.match}</span>
+                    {ai && l.agree && (
+                      <span className="shrink-0 text-[9px] font-bold uppercase tracking-wider text-emerald-950 bg-emerald-300 px-1 rounded"
+                            title="Our engine picks the same outcome for this match">Engine agrees</span>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs">
+                      <span className="text-muted-foreground">{MARKET_SHORT[l.market] ?? l.market}: </span>
+                      <span className="font-semibold">{l.label}</span>
+                    </span>
+                    <span
+                      className="text-xs font-mono tabular-nums shrink-0"
+                      title={l.priceSource === "bookmaker"
+                        ? `Real bookmaker price${l.book ? ` (${l.book})` : ""}`
+                        : "Priced from the real 1X2 bookmaker odds"}
+                    >
+                      {l.odds.toFixed(2)}
+                      {l.priceSource === "from-1x2" && <sup className="text-[8px] text-muted-foreground ml-0.5">1X2</sup>}
+                      {" · "}<span
+                        className={l.learned ? "text-violet-500" : "text-muted-foreground"}
+                        title={ai ? "Win chance: half Gemini, half bookmaker" : l.learned ? "Win chance from the self-learning model (trained on past results)" : "Win chance: half model, half bookmaker"}
+                      >{Math.round(l.winChance * 100)}%{l.learned ? " AI" : ""}</span>
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        );
+      })}
+    </div>
   );
 }
 
@@ -88,7 +185,7 @@ export function DailyParlays({ date }: { date: string }) {
     );
   }
 
-  const { parlays, note, record } = q.data;
+  const { parlays, note, record, gemini } = q.data;
   return (
     <div className="space-y-3">
       <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground flex gap-2">
@@ -108,80 +205,35 @@ export function DailyParlays({ date }: { date: string }) {
           {note ?? "No parlays for this date."}
         </CardContent></Card>
       ) : (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {parlays.map((p) => {
-            const rec = record[p.name];
-            return (
-              <Card key={p.id} className={cn(
-                p.status === "won" && "border-emerald-500/60",
-                p.status === "lost" && "border-rose-500/40",
-              )}>
-                <CardHeader className="pb-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <CardTitle className="text-sm flex items-center gap-1.5">
-                      <Trophy className="h-4 w-4 text-amber-500" /> {p.name}
-                    </CardTitle>
-                    <StatusPill status={p.status} />
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">{p.description}</p>
-                  <div className="flex items-center gap-4 pt-1">
-                    <div>
-                      <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Total odds</div>
-                      <div className="text-lg font-bold font-mono tabular-nums">{p.combinedOdds.toFixed(2)}</div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Win chance</div>
-                      <div className="text-lg font-bold tabular-nums">{Math.round(p.winChance * 100)}%</div>
-                    </div>
-                    {rec && (rec.won + rec.lost) > 0 && (
-                      <div title="Results of this parlay over the last 14 days">
-                        <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Last 14 days</div>
-                        <div className="text-sm font-semibold tabular-nums">
-                          <span className="text-emerald-500">{rec.won}W</span>
-                          <span className="text-muted-foreground"> / </span>
-                          <span className="text-rose-500">{rec.lost}L</span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-1.5">
-                  {p.legs.map((l, i) => (
-                    <div key={l.matchId + l.market} className="rounded-md border border-border/50 px-2 py-1.5">
-                      <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                        <span className="truncate">{i + 1}. {l.kickoff} · {l.league}</span>
-                        {l.result !== "pending" ? (
-                          <span className={cn("font-bold uppercase", l.result === "won" ? "text-emerald-500" : "text-rose-500")}>
-                            {l.result}{l.score ? ` ${l.score}` : ""}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="text-xs font-medium truncate">{l.match}</div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs">
-                          <span className="text-muted-foreground">{MARKET_SHORT[l.market] ?? l.market}: </span>
-                          <span className="font-semibold">{l.label}</span>
-                        </span>
-                        <span
-                          className="text-xs font-mono tabular-nums shrink-0"
-                          title={l.priceSource === "bookmaker"
-                            ? `Real bookmaker price${l.book ? ` (${l.book})` : ""}`
-                            : "Priced from the real 1X2 bookmaker odds"}
-                        >
-                          {l.odds.toFixed(2)}
-                          {l.priceSource === "from-1x2" && <sup className="text-[8px] text-muted-foreground ml-0.5">1X2</sup>}
-                          {" · "}<span
-                            className={l.learned ? "text-violet-500" : "text-muted-foreground"}
-                            title={l.learned ? "Win chance from the self-learning model (trained on past results)" : "Win chance: half model, half bookmaker"}
-                          >{Math.round(l.winChance * 100)}%{l.learned ? " AI" : ""}</span>
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </CardContent>
-              </Card>
-            );
-          })}
+        <ParlayGrid parlays={parlays} record={record} />
+      )}
+
+      {/* Gemini AI parlays — same builder and rules, Gemini's picks */}
+      {gemini && (
+        <div className="space-y-3 pt-4">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-violet-500" />
+            <h3 className="text-sm font-semibold">Gemini AI parlays</h3>
+            <span className="text-[11px] text-muted-foreground">
+              {gemini.analysed}/{gemini.eligible} priced matches analysed
+            </span>
+          </div>
+          <div className="rounded-lg border border-violet-500/30 bg-violet-500/5 px-3 py-2 text-xs text-muted-foreground flex gap-2">
+            <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-violet-500" />
+            <div>
+              Made by Gemini on its own every day with exactly the same rules as the parlays above — same markets,
+              real bookmaker odds only, one match per parlay, win chance = half Gemini, half bookmaker. Gemini checks
+              the latest team news first. <b>Engine agrees</b> marks legs where our engine picks the same outcome.
+              {gemini.note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{gemini.note}</span> : null}
+            </div>
+          </div>
+          {gemini.parlays.length === 0 ? (
+            <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">
+              {gemini.note ?? "No Gemini parlays for this date."}
+            </CardContent></Card>
+          ) : (
+            <ParlayGrid parlays={gemini.parlays} record={gemini.record} ai />
+          )}
         </div>
       )}
     </div>
