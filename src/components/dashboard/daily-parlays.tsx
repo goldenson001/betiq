@@ -192,11 +192,11 @@ export function DailyParlays({ date }: { date: string }) {
       <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground flex gap-2">
         <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
         <div>
-          Built every day from the picks most likely to win, using real bookmaker odds only: 1X2 and goals
-          over/under 2.5 at the best price found across bookmakers, and double chance priced from those real 1X2
-          odds (marked <sup>1X2</sup>). One pick per match. <b>Win chance</b> blends our model
-          with the bookmaker&apos;s odds. A parlay wins only if every pick wins — these are the safest combinations,
-          not guaranteed winners.
+          Built every day with <b>few matches at good odds</b> — every extra leg is another chance to lose, so each
+          parlay has at most 3 matches and no tiny-odds filler. Banker Double: the 2 strongest picks at 1.30–2.00.
+          Value Treble: the 3 best-value picks at 1.45–2.40. Odds-5 Parlay: 2–3 picks at bigger odds, the combination
+          most likely to win. Real bookmaker odds only (double chance priced from the real 1X2 odds, marked <sup>1X2</sup>),
+          one parlay per match. <b>Win chance</b> blends our model with the bookmaker&apos;s odds. Not guaranteed winners.
           {note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{note}</span> : null}
         </div>
       </div>
