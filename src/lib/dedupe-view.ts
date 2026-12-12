@@ -34,7 +34,14 @@ const compact = (s: string) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, ""
 function sameTeam(a: string, b: string): boolean {
   if (compact(a) === compact(b)) return true;
   const wa = words(a);
-  for (const w of words(b)) if (wa.has(w)) return true;
+  const wb = words(b);
+  for (const w of wb) if (wa.has(w)) return true;
+  // Spelling variants where one word starts with the other
+  // ("Hamburg" / "Hamburger", "Monchengladbach" / "Mönchengladbach").
+  for (const x of wa) for (const y of wb) {
+    const [s, l] = x.length <= y.length ? [x, y] : [y, x];
+    if (s.length >= 5 && l.startsWith(s)) return true;
+  }
   return false;
 }
 
