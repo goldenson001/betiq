@@ -123,7 +123,11 @@ function legsForMatch(m: DPMatch, model?: OutcomeModel | null, mw = 0.5, bestOnl
   };
   const ph = price("home"), pd_ = price("draw"), pw = price("away");
   const h = ph.p, d = pd_.p, w = pw.p;
-  if (h > 1 && d > 1 && w > 1) {
+  // Sanity check: a real 1X2 price set adds up to ~100–120% implied. Far
+  // outside that, the prices come from mismatched feeds (e.g. Lazio 1X at 2.25
+  // with a 92% chance) — don't use them.
+  const book = h > 1 && d > 1 && w > 1 ? 1 / h + 1 / d + 1 / w : 0;
+  if (book >= 0.97 && book <= 1.3) {
     const ih = 1 / h, id = 1 / d, iw = 1 / w, sum = ih + id + iw;
     const q = { "1": ih / sum, X: id / sum, "2": iw / sum } as Record<string, number>;
 
