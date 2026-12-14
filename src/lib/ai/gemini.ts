@@ -45,6 +45,7 @@ export async function callGemini(opts: {
   search?: boolean;
   temperature?: number;
   timeoutMs?: number;
+  maxOutputTokens?: number;
 }): Promise<GeminiResult> {
   const key = apiKey();
   if (!key) throw new GeminiError("GEMINI_API_KEY is not set", 503);
@@ -53,7 +54,7 @@ export async function callGemini(opts: {
   const body: Record<string, unknown> = {
     systemInstruction: { parts: [{ text: opts.system }] },
     contents: [{ role: "user", parts: [{ text: opts.prompt }] }],
-    generationConfig: { temperature: opts.temperature ?? 0.3, maxOutputTokens: 4096 },
+    generationConfig: { temperature: opts.temperature ?? 0.3, maxOutputTokens: opts.maxOutputTokens ?? 4096 },
   };
   if (opts.search) body.tools = [{ google_search: {} }];
 

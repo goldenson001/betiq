@@ -59,6 +59,9 @@ function realPrice(market: string, selection: string, m: MatchOdds): { odds: num
 
   const h = price("home"), d = price("draw"), w = price("away");
   if (!h || !d || !w) return null;
+  // Mismatched price feeds (implied total far from ~100–120%) → no real price.
+  const book = 1 / h.p + 1 / d.p + 1 / w.p;
+  if (book < 0.97 || book > 1.3) return null;
 
   if (market === "1x2") {
     const x = selection === "1" ? h : selection === "X" ? d : selection === "2" ? w : null;
@@ -128,6 +131,7 @@ export function impliedProb(market: string, selection: string, m: MatchOdds): nu
   const h = pr("home"), d = pr("draw"), w = pr("away");
   if (!h || !d || !w) return null;
   const s = 1 / h + 1 / d + 1 / w;
+  if (s < 0.97 || s > 1.3) return null; // mismatched price feeds
   const q: Record<string, number> = { "1": 1 / h / s, X: 1 / d / s, "2": 1 / w / s };
   if (market === "1x2") return q[selection] ?? null;
   if (market === "double_chance") {

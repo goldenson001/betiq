@@ -19,6 +19,8 @@ import { oddsView, impliedProb } from "@/lib/odds/real-odds";
 import { getGeminiModel, lessonsForPrompt } from "./gemini-learning";
 
 export const AI_KEY_PREFIX = "gemini:match:";
+/** Last Gemini run: { date, at, analysed, remaining, total, done, stopReason } — shown on the Parlays tab. */
+export const AI_STATUS_KEY = "gemini_last_run";
 const CACHE_HOURS = 6;
 const MIN_REFRESH_MINUTES = 30;
 
@@ -53,7 +55,11 @@ export type MatchAnalysis = {
   avoid: string[];
   riskNote: string;
   sources: { title: string; url: string }[];
+  /** What the prediction sites (FootyStats, Forebet, OLBG, Soccer Stats Hub) say, as found by Gemini. */
+  sites?: SitePick[];
 };
+
+export type SitePick = { site: string; winner: "1" | "X" | "2" | null; btts: "yes" | "no" | null; bttsPercent: number | null };
 
 const SYSTEM = `You are a careful professional football (soccer) betting analyst.
 You estimate real probabilities; you never promise wins. Be honest about uncertainty.
@@ -97,42 +103,70 @@ function bookieBlock(m: LoadedMatch): string {
   return lines.length ? lines.join("\n") : "- (no bookmaker prices available)";
 }
 
-function buildPrompt(m: LoadedMatch, lessons: string): string {
+export const PREDICTION_SITES = ["FootyStats", "Forebet", "OLBG", "Soccer Stats Hub"] as const;
+
+/** The match data Gemini sees (no engine picks — Gemini stays independent). */
+function matchData(m: LoadedMatch, compact = false): string {
   const odds = parse(m.oddsJson), best = parse(m.bestBookOddsJson);
+  const n = compact ? 0.5 : 1;
   return `Match: ${m.homeTeam} (home) v ${m.awayTeam} (away)
 Competition: ${m.league?.name ?? "unknown"} (${m.league?.country ?? ""})
 Kick-off (UTC): ${m.kickoffUtc.toISOString()}
-
 Recent form (last 5, most recent first, W/D/L): home ${m.homeForm ?? "n/a"}, away ${m.awayForm ?? "n/a"}
 Venue form: home at home ${m.homeVenueForm ?? "n/a"}, away away ${m.awayVenueForm ?? "n/a"}
 Rest days: home ${m.restDaysHome ?? "n/a"}, away ${m.restDaysAway ?? "n/a"}
-Head-to-head: ${short(parse(m.h2hJson), 1200)}
+Head-to-head: ${short(parse(m.h2hJson), 1200 * n)}
 Bookmaker 1X2 odds: ${short(odds, 300)}
 Best prices across bookmakers (1X2, over/under 2.5): ${short(best, 500)}
-Injuries: ${short(parse(m.injuriesJson), 1200)}
+Injuries: ${short(parse(m.injuriesJson), 1200 * n)}
 Weather: ${short(parse(m.weatherJson), 200)}
-
 Bookmaker probabilities (bookmaker margin removed, best prices across bookmakers):
-${bookieBlock(m)}
+${bookieBlock(m)}`;
+}
 
-${lessons ? lessons + "\n\n" : ""}Task:
-1. Search for the latest team news for this match (injuries, suspensions, expected line-ups, motivation).
-2. For the most likely outcome in each of these markets:
+const TASK = `Task (for each match):
+1. Search for the latest team news (injuries, suspensions, expected line-ups, motivation).
+2. Look up what these football prediction sites say for the match: FootyStats (footystats.org),
+   Forebet (forebet.com), OLBG (olbg.com tips) and Soccer Stats Hub. For each site you actually find,
+   report its predicted winner ("1", "X" or "2") and its both-teams-to-score call ("yes"/"no", with its %
+   if shown) in "sites". NEVER invent a site's prediction — leave a site out if you can't find it.
+   Weigh each site by its track record given above (if any).
+3. For the most likely outcome in each of these markets:
    1x2 (selection "1", "X" or "2"), double_chance ("1X", "X2" or "12"), dnb ("home" or "away"),
    ou15 / ou25 / ou35 ("over" or "under"), btts ("yes" or "no"):
-   a. Form your OWN probability from the evidence (news, form, head-to-head, injuries) — "ownProbability".
-   b. Compare it with the bookmaker probability above (where given) — "bookmakerProbability".
+   a. Form your OWN probability from the evidence (news, form, head-to-head, injuries, the sites) — "ownProbability".
+   b. Compare it with the bookmaker probability (where given) — "bookmakerProbability".
    c. Decide your final "probability". Bookmakers are usually well-informed: stay close to their number
       unless you have a concrete reason to differ, and say that reason in "reason". Differences of more than
       about 8 percentage points need strong evidence.
-3. Pick at most one best bet, only where your final probability is clearly above the bookmaker's
-   (real value); otherwise null.
+4. Pick at most one best bet, only where your final probability is clearly above the bookmaker's
+   (real value); otherwise null.`;
 
-Return JSON exactly like:
-{"summary":"2-4 sentences","keyFactors":["...","..."],
+const ONE_SCHEMA = `{"summary":"2-4 sentences","keyFactors":["...","..."],
+ "sites":[{"site":"Forebet","winner":"1","btts":"yes","bttsPercent":61}],
  "picks":[{"market":"1x2","selection":"1","ownProbability":0.58,"bookmakerProbability":0.52,"probability":0.55,"confidence":"medium","reason":"one sentence, incl. why you differ from the bookmaker"}],
  "bestBet":{"market":"double_chance","selection":"1X","reason":"one sentence"} or null,
  "avoid":["markets or picks to avoid and why"],"riskNote":"one sentence"}`;
+
+function buildPrompt(m: LoadedMatch, lessons: string): string {
+  return `${matchData(m)}
+
+${lessons ? lessons + "\n\n" : ""}${TASK}
+
+Return JSON exactly like:
+${ONE_SCHEMA}`;
+}
+
+function buildBatchPrompt(ms: LoadedMatch[], lessons: string): string {
+  const blocks = ms.map((m, i) => `### M${i + 1}\n${matchData(m, true)}`).join("\n\n");
+  return `${blocks}
+
+${lessons ? lessons + "\n\n" : ""}${TASK}
+
+Analyse EVERY match above. Return JSON exactly like:
+{"matches":[{"id":"M1", ...the fields below...}, {"id":"M2", ...}]}
+where each match object has the fields:
+${ONE_SCHEMA}`;
 }
 
 function normSelection(market: string, sel: string, m: LoadedMatch): string | null {
@@ -152,7 +186,36 @@ type RawOut = {
   summary?: string; keyFactors?: string[]; riskNote?: string; avoid?: string[];
   picks?: { market?: string; selection?: string; probability?: number; ownProbability?: number; confidence?: string; reason?: string }[];
   bestBet?: { market?: string; selection?: string; reason?: string } | null;
+  sites?: { site?: string; winner?: string; btts?: string; bttsPercent?: number }[];
 };
+
+function siteName(s: string): string | null {
+  const k = s.toLowerCase().replace(/[^a-z]/g, "");
+  if (k.includes("footy")) return "FootyStats";
+  if (k.includes("forebet")) return "Forebet";
+  if (k.includes("olbg")) return "OLBG";
+  if (k.includes("soccerstats") || k.includes("statshub")) return "Soccer Stats Hub";
+  return null;
+}
+
+function sanitizeSites(raw: RawOut["sites"]): SitePick[] {
+  const out: SitePick[] = [];
+  for (const s of raw ?? []) {
+    const site = siteName(String(s.site ?? ""));
+    if (!site || out.some(o => o.site === site)) continue;
+    const w = String(s.winner ?? "").toUpperCase().trim();
+    const b = String(s.btts ?? "").toLowerCase().trim();
+    const pct = Number(s.bttsPercent);
+    const pick: SitePick = {
+      site,
+      winner: w === "1" || w === "X" || w === "2" ? w : null,
+      btts: b.startsWith("y") ? "yes" : b.startsWith("n") ? "no" : null,
+      bttsPercent: pct > 0 && pct <= 100 ? Math.round(pct) : null,
+    };
+    if (pick.winner || pick.btts) out.push(pick);
+  }
+  return out;
+}
 
 function sanitize(raw: RawOut, m: LoadedMatch): Omit<MatchAnalysis, "matchId" | "match" | "kickoffUtc" | "generatedAt" | "model" | "sources"> {
   const picks: AiPick[] = [];
@@ -194,6 +257,7 @@ function sanitize(raw: RawOut, m: LoadedMatch): Omit<MatchAnalysis, "matchId" | 
     bestBet,
     avoid: (raw.avoid ?? []).map(String).slice(0, 4),
     riskNote: String(raw.riskNote ?? "").slice(0, 300),
+    sites: sanitizeSites(raw.sites),
   };
 }
 
@@ -247,10 +311,69 @@ export async function analyzeMatch(matchId: string, opts?: { generate?: boolean;
     sources: res.sources,
     ...sanitize(raw, m),
   };
-  await db.modelState.upsert({
-    where: { key: AI_KEY_PREFIX + m.id },
-    create: { key: AI_KEY_PREFIX + m.id, value: analysis.picks.length, notes: JSON.stringify(analysis) },
-    update: { value: analysis.picks.length, notes: JSON.stringify(analysis) },
-  });
+  await saveAnalysis(analysis);
   return { analysis, status: "generated" };
+}
+
+async function saveAnalysis(a: MatchAnalysis) {
+  await db.modelState.upsert({
+    where: { key: AI_KEY_PREFIX + a.matchId },
+    create: { key: AI_KEY_PREFIX + a.matchId, value: a.picks.length, notes: JSON.stringify(a) },
+    update: { value: a.picks.length, notes: JSON.stringify(a) },
+  });
+}
+
+/**
+ * Analyse several matches in ONE Gemini request (default 6). Much lighter on
+ * the free Gemini quota than one request per match, so a whole day's
+ * programme fits. Matches already analysed (fresh) or already started are
+ * skipped. Throws GeminiError on quota/overload so callers can stop.
+ */
+export async function analyzeBatch(matchIds: string[]): Promise<{ generated: string[]; skipped: string[]; model?: string }> {
+  if (!geminiConfigured()) return { generated: [], skipped: matchIds };
+  const ms = await db.match.findMany({
+    where: { id: { in: matchIds } },
+    include: { league: true, predictions: { where: { coverage: { not: "stub" } } } },
+  });
+  const todo: LoadedMatch[] = [];
+  const skipped: string[] = [];
+  for (const m of ms) {
+    const started = m.kickoffUtc.getTime() <= Date.now() || m.status !== "scheduled";
+    const cached = await getCachedAnalysis(m.id);
+    const fresh = cached && Date.now() - new Date(cached.generatedAt).getTime() < CACHE_HOURS * 3600000;
+    if (started || fresh) skipped.push(m.id); else todo.push(m);
+  }
+  if (todo.length === 0) return { generated: [], skipped };
+
+  const prompt = buildBatchPrompt(todo, lessonsForPrompt(await getGeminiModel()));
+  const call = (search: boolean) => callGemini({ system: SYSTEM, prompt, search, maxOutputTokens: 32000, timeoutMs: 110000 });
+  let res;
+  try {
+    res = await call(true);
+  } catch (err) {
+    if (err instanceof GeminiError && (err.status === 429 || err.status === 503)) throw err;
+    res = await call(false);
+  }
+  const raw = extractJson<{ matches?: (RawOut & { id?: string })[] }>(res.text);
+  if (!raw?.matches?.length) throw new Error("Gemini batch reply could not be read");
+
+  const generated: string[] = [];
+  for (const entry of raw.matches) {
+    const idx = Number(String(entry.id ?? "").replace(/\D/g, "")) - 1;
+    const m = todo[idx];
+    if (!m || generated.includes(m.id)) continue;
+    const analysis: MatchAnalysis = {
+      matchId: m.id,
+      match: `${m.homeTeam} v ${m.awayTeam}`,
+      kickoffUtc: m.kickoffUtc.toISOString(),
+      generatedAt: new Date().toISOString(),
+      model: res.model,
+      sources: res.sources,
+      ...sanitize(entry, m),
+    };
+    if (analysis.picks.length === 0) continue;
+    await saveAnalysis(analysis);
+    generated.push(m.id);
+  }
+  return { generated, skipped, model: res.model };
 }

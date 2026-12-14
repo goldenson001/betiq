@@ -8,7 +8,7 @@
  *   - phase=scrape|predict|parlays|feedback|snapshot|enrich|all (default: all)
  */
 
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { runDailyPipeline } from "@/lib/scheduler/pipeline";
 import { runAllScrapers } from "@/lib/scrapers/orchestrator";
 import { generatePredictionsForDate } from "@/lib/prediction/engine";
@@ -76,6 +76,16 @@ function friendlyError(err: unknown): { status: number; body: Record<string, unk
   };
 }
 
+/**
+ * Keep Gemini in sync: whenever predictions are (re)built, Gemini analyses
+ * the same date right afterwards, in the background (lib/ai, /api/ai/daily).
+ */
+function syncGemini(req: NextRequest, date: string) {
+  if (!process.env.GEMINI_API_KEY && !process.env.Gemini_api && !process.env.GOOGLE_API_KEY) return;
+  const url = `${new URL(req.url).origin}/api/ai/daily?date=${date}`;
+  after(async () => { try { await fetch(url, { cache: "no-store" }); } catch { /* cron retries */ } });
+}
+
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const date = searchParams.get("date") ?? brusselsDateString();
@@ -99,6 +109,7 @@ export async function GET(req: NextRequest) {
     }
     if (phase === "predict") {
       const result = await generatePredictionsForDate(date, { force });
+      syncGemini(req, date);
       return NextResponse.json({ ok: true, phase, date, force, result });
     }
     if (phase === "parlays") {
@@ -135,6 +146,7 @@ export async function GET(req: NextRequest) {
       create: { key: "last_pipeline_run_date", value: parseFloat(date.replace(/-/g, "")), notes: date },
       update: { value: parseFloat(date.replace(/-/g, "")), notes: date },
     });
+    syncGemini(req, date);
     return NextResponse.json({ ok: true, phase, date, force, result });
   } catch (err) {
     const { status, body } = friendlyError(err);

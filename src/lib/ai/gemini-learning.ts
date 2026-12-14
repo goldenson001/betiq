@@ -40,7 +40,11 @@ export type GeminiModel = {
   perMarket: { market: string; n: number; claimed: number; hit: number }[];
   lessons: string[];
   mistakes: string[];
+  /** Track record of each prediction site (as reported by Gemini), graded on real results. */
+  siteStats?: SiteStat[];
 };
+
+export type SiteStat = { site: string; winnerN: number; winnerHit: number; bttsN: number; bttsHit: number };
 
 type MatchLike = { homeTeam: string; awayTeam: string; oddsJson?: string | null; bestBookOddsJson?: string | null; leagueId?: string | null };
 
@@ -66,9 +70,19 @@ export async function trainGeminiModel(): Promise<GeminiModel> {
   const byLeague = new Map<string, { n: number; claimed: number; hit: number }>();
   const misses: { date: string; text: string; p: number }[] = [];
 
+  const sites = new Map<string, SiteStat>();
   for (const a of analyses) {
     const m = byId.get(a.matchId);
     if (!m) continue;
+    // Grade each prediction site Gemini reported for this match.
+    const res = m.homeScore! > m.awayScore! ? "1" : m.homeScore! < m.awayScore! ? "2" : "X";
+    const btts = m.homeScore! > 0 && m.awayScore! > 0 ? "yes" : "no";
+    for (const sp of a.sites ?? []) {
+      const st = sites.get(sp.site) ?? { site: sp.site, winnerN: 0, winnerHit: 0, bttsN: 0, bttsHit: 0 };
+      if (sp.winner) { st.winnerN++; if (sp.winner === res) st.winnerHit++; }
+      if (sp.btts) { st.bttsN++; if (sp.btts === btts) st.bttsHit++; }
+      sites.set(sp.site, st);
+    }
     const result = { homeScore: m.homeScore!, awayScore: m.awayScore!, htHomeScore: m.htHomeScore ?? undefined, htAwayScore: m.htAwayScore ?? undefined };
     for (const p of a.picks) {
       const won = evaluatePrediction({ market: p.market, selection: p.selection }, result, m.homeTeam, m.awayTeam);
@@ -120,7 +134,8 @@ export async function trainGeminiModel(): Promise<GeminiModel> {
   }
   const mistakes = misses.sort((a, b) => b.date.localeCompare(a.date) || b.p - a.p).slice(0, 8).map(m => m.text);
 
-  return { trainedAt: new Date().toISOString(), samples, markets, perMarket: perMarket.sort((a, b) => b.n - a.n), lessons: lessons.slice(0, 8), mistakes };
+  const siteStats = [...sites.values()].sort((a, b) => b.bttsN + b.winnerN - a.bttsN - a.winnerN);
+  return { trainedAt: new Date().toISOString(), samples, markets, perMarket: perMarket.sort((a, b) => b.n - a.n), lessons: lessons.slice(0, 8), mistakes, siteStats };
 }
 
 const g = globalThis as unknown as { __geminiModel?: { model: GeminiModel | null; at: number } };
@@ -164,8 +179,24 @@ export function calibrateGemini(
 }
 
 /** Prompt section with Gemini's own lessons and recent misses. */
+/** How far a site can be trusted for a market so far (shrunk towards 50% while the sample is small). */
+export function siteReliability(model: GeminiModel | null | undefined, site: string, kind: "btts" | "winner"): number {
+  const s = model?.siteStats?.find(x => x.site === site);
+  const n = s ? (kind === "btts" ? s.bttsN : s.winnerN) : 0;
+  const hit = s ? (kind === "btts" ? s.bttsHit : s.winnerHit) : 0;
+  return (hit + 5) / (n + 10); // 10 pseudo-picks at 50%
+}
+
+function siteLines(model: GeminiModel | null | undefined): string[] {
+  return (model?.siteStats ?? [])
+    .filter(s => s.bttsN + s.winnerN >= 6)
+    .map(s => `- ${s.site}: winner calls right ${s.winnerN ? pct(s.winnerHit / s.winnerN) : "n/a"} (${s.winnerN}), BTTS calls right ${s.bttsN ? pct(s.bttsHit / s.bttsN) : "n/a"} (${s.bttsN})`);
+}
+
 export function lessonsForPrompt(model: GeminiModel | null | undefined): string {
-  if (!model || (model.lessons.length === 0 && model.mistakes.length === 0)) return "";
+  const sl = siteLines(model);
+  const siteBlock = sl.length ? `Track record of the prediction sites on this site's matches so far (trust the better ones more):\n${sl.join("\n")}` : "";
+  if (!model || (model.lessons.length === 0 && model.mistakes.length === 0)) return siteBlock;
   const parts = ["Your own track record on this site (learn from it and correct these biases):"];
   for (const p of model.perMarket.slice(0, 7)) {
     if (p.n >= 5) parts.push(`- ${LABEL[p.market] ?? p.market}: claimed ${pct(p.claimed)} on average, actually won ${pct(p.hit)} (${p.n} picks)`);
@@ -175,5 +206,6 @@ export function lessonsForPrompt(model: GeminiModel | null | undefined): string 
     parts.push("Recent confident picks that lost (understand why before repeating the pattern):");
     for (const m of model.mistakes) parts.push(`- ${m}`);
   }
+  if (siteBlock) parts.push(siteBlock);
   return parts.join("\n");
 }

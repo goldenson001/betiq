@@ -17,6 +17,8 @@ import { getOutcomeModel } from "@/lib/learning/outcome-model";
 import { buildGeminiParlays } from "@/lib/ai/gemini-parlays";
 import { getGeminiModel } from "@/lib/ai/gemini-learning";
 import { loadAnalyses } from "@/lib/ai/analyses-store";
+import { buildBttsWinMulti } from "@/lib/ai/btts-win-multi";
+import { AI_STATUS_KEY } from "@/lib/ai/match-analysis";
 
 
 
@@ -73,8 +75,16 @@ export async function GET(req: NextRequest) {
     // best-of-many-bookmakers prices only, every leg cross-checked.
     const built = buildDailyParlays(date, todayKept, undefined, { news: analyses });
     // Today: Gemini's probabilities after its own learned correction. Past days: raw (honest record).
-    const gemini = buildGeminiParlays(date, todayKept, analyses, await getGeminiModel());
+    const gModel = await getGeminiModel();
+    const gemini = buildGeminiParlays(date, todayKept, analyses, gModel);
     const geminiRecord: Record<string, { won: number; lost: number; pending: number }> = {};
+    // Gemini BTTS + Win multi (4–6 legs) backed by the prediction sites.
+    const multi = buildBttsWinMulti(date, todayKept, analyses, gModel);
+    const multiRecord = { won: 0, lost: 0, pending: 0 };
+    // Last Gemini run (for "why are matches missing?").
+    const statusRow = await db.modelState.findUnique({ where: { key: AI_STATUS_KEY } });
+    let geminiRun: Record<string, unknown> | null = null;
+    try { geminiRun = statusRow?.notes ? JSON.parse(statusRow.notes) : null; } catch { geminiRun = null; }
     const days: { date: string; results: { name: string; status: string; combinedOdds: number }[] }[] = [];
     for (const d of pastDates) {
       const ms = byDate.get(d);
@@ -84,6 +94,8 @@ export async function GET(req: NextRequest) {
         geminiRecord[p.name] ??= { won: 0, lost: 0, pending: 0 };
         geminiRecord[p.name][p.status]++;
       }
+      const pm = buildBttsWinMulti(d, kept, analyses, gModel).parlay;
+      if (pm) multiRecord[pm.status]++;
       const { parlays } = buildDailyParlays(d, kept, undefined, { news: analyses });
       if (parlays.length === 0) continue;
       days.push({ date: d, results: parlays.map(p => ({ name: p.name, status: p.status, combinedOdds: p.combinedOdds })) });
@@ -95,7 +107,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       ok: true, date, ...built, record, history: days,
-      gemini: { ...gemini, record: geminiRecord },
+      gemini: { ...gemini, record: geminiRecord, run: geminiRun, multi: { ...multi, record: multiRecord } },
     });
   } catch (err) {
     return NextResponse.json(

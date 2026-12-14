@@ -11,7 +11,8 @@ type Resp = {
   gemini: T; engine: T;
   bestBets: { bets: number; won: number; staked: number; profit: number; roi: number | null };
   byMarket: Record<string, { gemini: T; engine: T }>;
-  learning?: { trainedAt: string; samples: number; activeCorrections: string[]; lessons: string[]; mistakes: string[] } | null;
+  learning?: { trainedAt: string; samples: number; activeCorrections: string[]; lessons: string[]; mistakes: string[];
+    siteStats?: { site: string; winnerN: number; winnerHit: number; bttsN: number; bttsHit: number }[] } | null;
 };
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
@@ -96,6 +97,25 @@ export function GeminiRecord() {
                 <summary className="cursor-pointer">Recent confident misses it is told about</summary>
                 <ul className="list-disc pl-4 mt-1 space-y-0.5">{d.learning.mistakes.map((m, i) => <li key={i}>{m}</li>)}</ul>
               </details>
+            )}
+            {d.learning.siteStats && d.learning.siteStats.length > 0 && (
+              <div className="text-xs">
+                <div className="font-semibold mt-1">Prediction sites — graded on real results</div>
+                <table className="w-full mt-0.5">
+                  <thead><tr className="text-[10px] uppercase text-muted-foreground text-left">
+                    <th className="py-0.5">Site</th><th className="py-0.5 text-right">Winner right</th><th className="py-0.5 text-right">BTTS right</th>
+                  </tr></thead>
+                  <tbody>
+                    {d.learning.siteStats.map(s => (
+                      <tr key={s.site} className="border-t border-border/40">
+                        <td className="py-1">{s.site}</td>
+                        <td className="py-1 text-right tabular-nums">{s.winnerN ? `${Math.round(100 * s.winnerHit / s.winnerN)}% (${s.winnerN})` : "—"}</td>
+                        <td className="py-1 text-right tabular-nums">{s.bttsN ? `${Math.round(100 * s.bttsHit / s.bttsN)}% (${s.bttsN})` : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
             <p className="text-[10px] text-muted-foreground">
               These lessons go into Gemini&apos;s instructions every day, and its parlays use its probabilities after this correction.

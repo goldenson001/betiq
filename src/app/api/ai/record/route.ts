@@ -83,6 +83,7 @@ export async function GET() {
         activeCorrections: Object.values(gm.markets).filter(m => m.active).map(m => m.market),
         lessons: gm.lessons,
         mistakes: gm.mistakes.slice(0, 5),
+        siteStats: gm.siteStats ?? [],
       } : null;
     })(),
   });
