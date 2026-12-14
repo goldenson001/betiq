@@ -17,6 +17,7 @@ type Analysis = {
   generatedAt: string; model: string; summary: string; keyFactors: string[]; picks: Pick[];
   bestBet: { market: string; selection: string; reason: string } | null;
   avoid: string[]; riskNote: string; sources: { title: string; url: string }[];
+  sites?: { site: string; winner: "1" | "X" | "2" | null; btts: "yes" | "no" | null; bttsPercent: number | null }[];
 };
 type Resp = { ok: boolean; configured?: boolean; status?: string; analysis?: Analysis | null; error?: string };
 
@@ -147,6 +148,24 @@ export function GeminiAnalysis({ matchId }: { matchId: string }) {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {a.sites && a.sites.length > 0 && (
+            <div className="rounded-md border border-border/50 px-2 py-1.5">
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1">What the prediction sites say</div>
+              <div className="grid grid-cols-3 gap-x-2 gap-y-0.5 text-xs">
+                <span className="text-[10px] text-muted-foreground">Site</span>
+                <span className="text-[10px] text-muted-foreground">Winner</span>
+                <span className="text-[10px] text-muted-foreground">BTTS</span>
+                {a.sites.map(s => (
+                  <span key={s.site} className="contents">
+                    <span className="font-medium">{s.site}</span>
+                    <span>{s.winner ?? "—"}</span>
+                    <span>{s.btts ? `${s.btts}${s.bttsPercent ? ` (${s.bttsPercent}%)` : ""}` : "—"}</span>
+                  </span>
+                ))}
+              </div>
             </div>
           )}
 

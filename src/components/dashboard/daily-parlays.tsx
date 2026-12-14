@@ -52,8 +52,88 @@ type Resp = {
     eligible: number;
     learned?: number;
     record: Record<string, { won: number; lost: number; pending: number }>;
+    run?: { date: string; at: string; done: number; total: number; remaining: number; stopReason: string | null } | null;
+    multi?: { parlay: MultiParlay | null; candidates: number; note: string | null; record: { won: number; lost: number; pending: number } };
   };
 };
+type MultiLeg = {
+  matchId: string; match: string; league: string; kickoff: string; market: string; label: string;
+  odds: number; estimated: boolean; winChance: number; support: string;
+  result: "won" | "lost" | "pending"; scoreLine: string | null;
+};
+type MultiParlay = {
+  id: string; name: string; description: string; legs: MultiLeg[];
+  combinedOdds: number; winChance: number; status: "won" | "lost" | "pending"; estimatedOdds: boolean;
+};
+
+function runText(run: NonNullable<NonNullable<Resp["gemini"]>["run"]>): string {
+  const at = new Date(run.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+  const base = `Last Gemini run ${at}: ${run.done}/${run.total} of the day's matches analysed.`;
+  if (run.stopReason === "quota") return `${base} Stopped because the free Gemini quota for today is used up — it continues automatically after Google's daily reset (08:00 UTC).`;
+  if (run.stopReason === "busy") return `${base} Stopped because Gemini was overloaded — it retries on the next update.`;
+  return base;
+}
+
+function MultiCard({ p, record }: { p: MultiParlay; record: { won: number; lost: number; pending: number } }) {
+  return (
+    <Card className={cn(p.status === "won" && "border-emerald-500/60", p.status === "lost" && "border-rose-500/40")}>
+      <CardHeader className="pb-2">
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle className="text-sm flex items-center gap-1.5">
+            <Sparkles className="h-4 w-4 text-violet-500" /> {p.name}
+          </CardTitle>
+          <div className="flex items-center gap-1">
+            <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                  title="4–6 legs: every extra leg is another chance to lose">High risk</span>
+            <StatusPill status={p.status} />
+          </div>
+        </div>
+        <p className="text-[11px] text-muted-foreground">{p.description}</p>
+        <div className="flex items-center gap-4 pt-1">
+          <div>
+            <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Total odds{p.estimatedOdds ? " (est.)" : ""}</div>
+            <div className="text-lg font-bold font-mono tabular-nums">{p.combinedOdds.toFixed(2)}</div>
+          </div>
+          <div>
+            <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Win chance</div>
+            <div className="text-lg font-bold tabular-nums">{Math.round(p.winChance * 100)}%</div>
+          </div>
+          {record.won + record.lost > 0 && (
+            <div title="Results over the last 14 days">
+              <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Last 14 days</div>
+              <div className="text-sm font-semibold tabular-nums">
+                <span className="text-emerald-500">{record.won}W</span><span className="text-muted-foreground"> / </span><span className="text-rose-500">{record.lost}L</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-1.5">
+        {p.legs.map((l, i) => (
+          <div key={l.matchId} className="rounded-md border border-border/50 px-2 py-1.5">
+            <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+              <span className="truncate">{i + 1}. {l.kickoff} · {l.league}</span>
+              {l.result !== "pending" ? (
+                <span className={cn("font-bold uppercase", l.result === "won" ? "text-emerald-500" : "text-rose-500")}>
+                  {l.result}{l.scoreLine ? ` ${l.scoreLine}` : ""}
+                </span>
+              ) : null}
+            </div>
+            <div className="text-xs font-medium truncate">{l.match}</div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold">{l.label}</span>
+              <span className="text-xs font-mono tabular-nums shrink-0" title={l.estimated ? "No real bookmaker price for BTTS in our data — estimated from Gemini's probability" : "Real bookmaker price"}>
+                {l.odds.toFixed(2)}{l.estimated && <sup className="text-[8px] text-muted-foreground ml-0.5">est.</sup>}
+                {" · "}<span className="text-muted-foreground">{Math.round(l.winChance * 100)}%</span>
+              </span>
+            </div>
+            <div className="text-[10px] text-muted-foreground mt-0.5" title="Prediction sites found by Gemini (✓ agree, ✗ disagree), weighted by their track record">{l.support}</div>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
 type Rec = Record<string, { won: number; lost: number; pending: number }>;
 
 const MARKET_SHORT: Record<string, string> = {
@@ -249,6 +329,7 @@ export function DailyParlays({ date }: { date: string }) {
               (shown as <b>G</b> Gemini vs <b>B</b> bookmaker). <b>Engine agrees</b> is shown only for comparison — it plays no part in the choice.
               {gemini.learned ? <span className="block mt-1">{gemini.learned} of today&apos;s Gemini picks are corrected by its own learning.</span> : null}
               {gemini.note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{gemini.note}</span> : null}
+              {gemini.run ? <span className="block mt-1">{runText(gemini.run)}</span> : null}
             </div>
           </div>
           {gemini.parlays.length === 0 ? (
@@ -257,6 +338,26 @@ export function DailyParlays({ date }: { date: string }) {
             </CardContent></Card>
           ) : (
             <ParlayGrid parlays={gemini.parlays} record={gemini.record} ai />
+          )}
+
+          {/* Gemini BTTS + Win multi — 4–6 legs backed by the prediction sites */}
+          {gemini.multi && (
+            <div className="space-y-2 pt-2">
+              <div className="text-xs text-muted-foreground">
+                <b>BTTS + Win multi</b>: Gemini checks FootyStats, Forebet, OLBG and Soccer Stats Hub for every match, grades each
+                site on real results, and builds one 4–6 leg multi from picks that both Gemini and the most reliable sites back.
+                More legs = lower chance of winning; small stakes only.
+              </div>
+              {gemini.multi.parlay ? (
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <MultiCard p={gemini.multi.parlay} record={gemini.multi.record} />
+                </div>
+              ) : (
+                <Card><CardContent className="py-6 text-center text-sm text-muted-foreground">
+                  {gemini.multi.note ?? "No BTTS + Win multi for this date."}
+                </CardContent></Card>
+              )}
+            </div>
           )}
         </div>
       )}

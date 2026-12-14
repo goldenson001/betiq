@@ -21,11 +21,11 @@
     },
     {
       "path": "/api/ai/daily",
-      "schedule": "0 7 * * *"
+      "schedule": "20 8 * * *"
     },
     {
       "path": "/api/ai/daily?run=2",
-      "schedule": "0 12 * * *"
+      "schedule": "20 13 * * *"
     },
     {
       "path": "/api/ai/learn",
