@@ -57,31 +57,48 @@ export async function GET(req: NextRequest) {
   const todo = matches.filter(m => !done.has(m.id));
 
   let analysed = 0;
+  let errors = 0;
   let stopReason: string | null = null;
   let i = 0;
   while (i < todo.length) {
     if (Date.now() - started > BUDGET_MS) { stopReason = "time"; break; }
     const batch = todo.slice(i, i + BATCH);
     i += BATCH;
+    const stopFor = (err: unknown) => {
+      const status = err instanceof GeminiError ? err.status : undefined;
+      return status === 429 ? "quota" : status === 503 ? "busy" : null;
+    };
+    const oneByOne = async (ms: typeof batch) => {
+      for (const m of ms) {
+        if (Date.now() - started > BUDGET_MS) return;
+        try { analysed += (await analyzeBatch([m.id])).generated.length; }
+        catch (e) { const s = stopFor(e); if (s) { stopReason = s; return; } errors++; }
+      }
+    };
     try {
       const r = await analyzeBatch(batch.map(m => m.id));
       analysed += r.generated.length;
+      // Matches Gemini left out of a batch reply → retry them one by one.
+      await oneByOne(batch.filter(m => !r.generated.includes(m.id) && !r.skipped.includes(m.id)));
     } catch (err) {
-      const status = err instanceof GeminiError ? err.status : undefined;
-      if (status === 429) { stopReason = "quota"; break; }
-      if (status === 503) { stopReason = "busy"; break; }
-      console.warn("[ai/daily] batch failed:", err);
+      const s = stopFor(err);
+      if (s) { stopReason = s; break; }
+      console.warn("[ai/daily] batch failed, retrying one by one:", err);
+      // A bad/cut-off batch reply shouldn't lose 6 matches: retry each alone.
+      await oneByOne(batch);
     }
+    if (stopReason) break;
   }
+  if (!stopReason && errors > 0) stopReason = "error";
   const remaining = Math.max(0, todo.length - analysed);
 
   await saveStatus({
     date, at: new Date().toISOString(), chain, analysed, remaining,
-    total: matches.length, done: matches.length - remaining, stopReason,
+    total: matches.length, done: matches.length - remaining, stopReason, errors,
   });
 
   // Not finished and not blocked by Gemini → continue in a fresh request.
-  if (remaining > 0 && stopReason === "time" && chain < MAX_CHAIN) {
+  if (remaining > 0 && (stopReason === "time" || (stopReason === "error" && analysed > 0)) && chain < MAX_CHAIN) {
     const next = `${url.origin}/api/ai/daily?date=${date}&chain=${chain + 1}`;
     after(async () => { try { await fetch(next, { cache: "no-store" }); } catch { /* next cron retries */ } });
   }
