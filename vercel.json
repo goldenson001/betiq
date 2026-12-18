@@ -30,6 +30,10 @@
     {
       "path": "/api/ai/learn",
       "schedule": "55 23 * * *"
+    },
+    {
+      "path": "/api/ai/daily?run=3",
+      "schedule": "20 17 * * *"
     }
   ]
 }

@@ -346,12 +346,13 @@ export async function analyzeBatch(matchIds: string[]): Promise<{ generated: str
   if (todo.length === 0) return { generated: [], skipped };
 
   const prompt = buildBatchPrompt(todo, lessonsForPrompt(await getGeminiModel()));
-  const call = (search: boolean) => callGemini({ system: SYSTEM, prompt, search, maxOutputTokens: 32000, timeoutMs: 110000 });
+  const call = (search: boolean) => callGemini({ system: SYSTEM, prompt, search, maxOutputTokens: 8000 * todo.length, timeoutMs: 60000 + 8000 * todo.length });
   let res;
   try {
     res = await call(true);
   } catch (err) {
     if (err instanceof GeminiError && (err.status === 429 || err.status === 503)) throw err;
+    if (err instanceof Error && /timed out/i.test(err.message)) throw err;
     res = await call(false);
   }
   const raw = extractJson<{ matches?: (RawOut & { id?: string })[] }>(res.text);

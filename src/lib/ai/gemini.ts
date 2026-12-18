@@ -59,7 +59,9 @@ export async function callGemini(opts: {
   if (opts.search) body.tools = [{ google_search: {} }];
 
   let lastErr: GeminiError | null = null;
-  for (const model of [...new Set(models)]) {
+  let quotaHits = 0, busyHits = 0;
+  const list = [...new Set(models)];
+  for (const model of list) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 40000);
     try {
@@ -85,6 +87,7 @@ export async function callGemini(opts: {
           res.status === 429 ? "Gemini daily/minute limit reached — try again later." : "Gemini is busy right now — try again in a few minutes.",
           res.status,
         );
+        if (res.status === 429) quotaHits++; else busyHits++;
         console.warn(`[gemini] ${model}: HTTP ${res.status} ${t.slice(0, 120)}`);
         continue;
       }
@@ -109,6 +112,11 @@ export async function callGemini(opts: {
     } finally {
       clearTimeout(timer);
     }
+  }
+  // Most models out of quota (the rest timed out / unknown) → report it as a
+  // quota stop, so callers stop cleanly instead of burning time on retries.
+  if (quotaHits > 0 && quotaHits + busyHits >= list.length - 2) {
+    throw new GeminiError("Gemini daily/minute limit reached — try again later.", 429);
   }
   throw lastErr ?? new GeminiError("No Gemini model available");
 }

@@ -71,6 +71,8 @@ function runText(run: NonNullable<NonNullable<Resp["gemini"]>["run"]>): string {
   const base = `Last Gemini run ${at}: ${run.done}/${run.total} of the day's matches analysed.`;
   if (run.stopReason === "quota") return `${base} Stopped because the free Gemini quota for today is used up — it continues automatically after Google's daily reset (08:00 UTC).`;
   if (run.stopReason === "busy") return `${base} Stopped because Gemini was overloaded — it retries on the next update.`;
+  if (run.stopReason === "error") return `${base} Gemini couldn't read some matches — they are retried on the next update.`;
+  if (run.done < run.total) return `${base} The rest is analysed on the next update.`;
   return base;
 }
 
