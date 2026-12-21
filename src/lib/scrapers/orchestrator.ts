@@ -243,7 +243,7 @@ export async function runAllScrapers(
       const m = item.match;
       const capturedAt = sr.finishedAt;
       const eligible = forecastAllowed(sr.source, m.kickoffUtc, capturedAt, item.prediction.raw, !!item.prediction["1x2"]);
-      const observedOdds = eligible && item.prediction.odds ? JSON.stringify(item.prediction.odds) : null;
+      const observedOdds = eligible && item.prediction.odds ? JSON.stringify({ ...item.prediction.odds, __observedOddsV2: true, __source: sr.source, __capturedAt: capturedAt.toISOString() }) : null;
       const league = await ensureLeague(m.leagueName, m.country);
 
       // Extract H2H + form from ESPN's raw payload (other sources don't have it)

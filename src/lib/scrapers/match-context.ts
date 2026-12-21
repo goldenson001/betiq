@@ -512,13 +512,16 @@ export function parseWeather(json: string | null | undefined): MatchWeather | nu
 
 export function serializeBestBookOdds(odds: BestBookOdds | null): string | null {
   if (!odds) return null;
-  return JSON.stringify(odds);
+  return JSON.stringify({ ...odds, __observedOddsV2: true });
 }
 
 export function parseBestBookOdds(json: string | null | undefined): BestBookOdds | null {
   if (!json) return null;
   try {
-    return JSON.parse(json) as BestBookOdds;
+    const parsed = JSON.parse(json);
+    if (!parsed || parsed.__observedOddsV2 !== true) return null;
+    delete parsed.__observedOddsV2;
+    return parsed as BestBookOdds;
   } catch {
     return null;
   }

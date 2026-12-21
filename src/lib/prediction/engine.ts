@@ -19,11 +19,12 @@ import { getBankrollState } from "@/lib/audit/bankroll";
 import { loadMarketLeagueClvMap } from "@/lib/learning/feedback";
 import { loadEloProbability, DEFAULT_ELO } from "@/lib/learning/elo";
 import { computeLineMovement } from "@/lib/learning/clv";
-import { fitGoalModel, goalModelOverUnder, goalModelBtts, goalModelCorrectScore, goalModelMostLikelyScore, goalModel1X2, type GoalModelFit } from "./poisson";
+import { fitGoalModel, goalModelOverUnder, goalModelBtts, goalModelCorrectScore, goalModelMostLikelyScore, goalModel1X2, goalModelHtFt, goalModelWinBtts, goalModelBttsOver25, noVigOver, type GoalModelFit } from "./poisson";
 import { h2hProbability } from "./h2h";
 import { formProbability } from "./form-model";
 import { isSafeHighOddsPick, marketEdgeSurcharge } from "./safe-high-odds";
 import { ENGINE_CONFIG } from "@/lib/config";
+import { observedEnvelope, isObservedPrice } from "@/lib/odds/provenance";
 // D3: Injuries + Weather enrichment (real data, not guesswork)
 import type { MatchInjuryReport, MatchWeather, BestBookOdds } from "@/lib/scrapers/match-context";
 import { parseInjuryReport, parseWeather, parseBestBookOdds } from "@/lib/scrapers/match-context";
@@ -488,7 +489,7 @@ function resolveBookOddsDetailed(
     const key = bestBookKeyFor(market, selection);
     if (key) {
       const entry = bestBookOdds[key];
-      if (entry && entry.price > 1.0) {
+      if (entry && isObservedPrice(entry.price)) {
         // Compute shop savings vs the median-book price if we have multiple books
         const allPrices = bestBookOddsAllPricesFor(market, selection, bestBookOdds);
         const medianPrice = allPrices.length >= 2
@@ -498,7 +499,7 @@ function resolveBookOddsDetailed(
           ? Math.max(0, (entry.price - medianPrice) / medianPrice)
           : 0;
         return {
-          price: Math.max(1.02, entry.price),
+          price: entry.price,
           bestBook: entry.book ?? "best-book",
           booksShopped: Math.max(1, allPrices.length),
           shopSavingsPct,
@@ -508,10 +509,10 @@ function resolveBookOddsDetailed(
   }
 
   const real = realOddsFor(marketOdds, market, selection);
-  if (real && real > 1.0) {
+  if (isObservedPrice(real)) {
     // Apply mild boost to approximate best-price across books
     return {
-      price: Math.max(1.02, real * realOddsBoost),
+      price: real,
       bestBook: null,
       booksShopped: 1,
       shopSavingsPct: 0,
@@ -868,9 +869,7 @@ function gen1X2(ctx: MatchContext): EnginePrediction {
   let goalModelFit: GoalModelFit | null = null;
   try {
     let pOver25: number | undefined;
-    if (ctx.marketOdds?.over25 && ctx.marketOdds.over25 > 1) {
-      pOver25 = 1 / ctx.marketOdds.over25;
-    }
+    pOver25 = noVigOver(ctx.marketOdds?.over25, ctx.marketOdds?.under25);
     goalModelFit = fitGoalModel({
       pHome: tipsterVector.pHome,
       pDraw: tipsterVector.pDraw,
@@ -884,7 +883,11 @@ function gen1X2(ctx: MatchContext): EnginePrediction {
 
   // ── D1: Apply the 80/20 research blend ─────────────────────────────────────
   // H2H (50%) + Form (30%) + Poisson (20%) + Tipster tiebreaker (10% on top)
-  const blended = computeResearchBlend(ctx, tipsterVector, poissonVector);
+  const research = computeResearchBlend(ctx, tipsterVector, poissonVector);
+  // Refit to the research blend and derive every goal market from the resulting grid.
+  const pOver25 = noVigOver(ctx.marketOdds?.over25, ctx.marketOdds?.under25);
+  goalModelFit = fitGoalModel({ ...research, pOver25 });
+  const blended = goalModel1X2(goalModelFit);
 
   // ── Selection: pick the outcome with the highest blended probability ───────
   // (Old code used weightedMode(picks).selection — tipster-driven. We now use
@@ -895,7 +898,7 @@ function gen1X2(ctx: MatchContext): EnginePrediction {
   else if (blended.pAway >= blended.pHome && blended.pAway >= blended.pDraw) selection = "2";
   else selection = "X";
 
-  let probBlend = selection === "1" ? blended.pHome : selection === "2" ? blended.pAway : blended.pDraw;
+  const probBlend = selection === "1" ? blended.pHome : selection === "2" ? blended.pAway : blended.pDraw;
 
   // ── Compute disagreement (stdev of per-source tipster probabilities) ───────
   // Kept from the old code — used for the source-disagreement indicator (C2).
@@ -931,54 +934,9 @@ function gen1X2(ctx: MatchContext): EnginePrediction {
     weight: p.weight,
   }));
 
-  // ── Safer / higher-confidence ML layer ──────────────────────────────────────
-  // 1. Rest-day adjustment — kept as a post-blend nudge because the form-model
-  //    does NOT encode rest-day information. The form signal itself is already
-  //    blended at 30% inside computeResearchBlend, so we do NOT re-apply
-  //    formAdjustment here (that was a double-count bug — form-favored teams
-  //    were systematically over-confident by up to ±0.06).
-  let adjustedProb = probBlend;
-  if (selection === "1") {
-    adjustedProb += restDayAdjustment(ctx.restDaysHome, ctx.restDaysAway);
-  } else if (selection === "2") {
-    adjustedProb -= restDayAdjustment(ctx.restDaysHome, ctx.restDaysAway);
-  }
-  // 2. Consensus boost — broad tipster agreement carries real signal.
-  adjustedProb += consensusBoost(sources.length);
-  // 3. Smart-money nudge — if our pick's book odds is SHORTER than fair odds
-  //    (i.e. market agrees with us), we're on the right side; tiny bump.
-  const fo0 = 1 / Math.max(0.02, Math.min(0.95, probBlend));
-  const bo0 = resolveBookOdds(probBlend, "1x2", selection, ctx.marketOdds, undefined, ctx.bestBookOdds);
-  if (bo0 < fo0) {
-    adjustedProb += 0.01;
-  }
-  // 4. D3: Injury adjustment — nudge toward the side with fewer missing players.
-  //    `injuryAdjustment` returns a delta to ADD to home-win probability; we
-  //    apply it directly if our pick is home, inverted if our pick is away.
-  const injAdj = injuryAdjustment(ctx.injuries);
-  if (selection === "1") adjustedProb += injAdj;
-  else if (selection === "2") adjustedProb -= injAdj;
-  // (Draw selection is unaffected — injuries don't systematically favor draws.)
-  // 5. Line-movement (steam-move) nudge — NEW (gap A2). If the book odds for
-  //    our pick shortened between the opening snapshot and the most recent
-  //    snapshot, the market is moving TOWARD our pick (confirmation signal).
-  //    If it lengthened, the market is moving AWAY (disagreement signal).
-  //    Asymmetric: +0.02 for confirmation, -0.01 for disagreement — a confirmed
-  //    steam move is a stronger signal than a fade (we could be right and the
-  //    market wrong). Requires ≥2 snapshots; skipped on cold start.
-  if (ctx.oddsSnapshots && ctx.oddsSnapshots.length >= 2) {
-    const oddsKey = selection === "1" ? "home" : selection === "2" ? "away" : "draw";
-    const movement = computeLineMovement(ctx.oddsSnapshots, oddsKey);
-    if (movement) {
-      if (movement.movedTowardPick) {
-        adjustedProb += 0.02;
-      } else {
-        adjustedProb -= 0.01;
-      }
-    }
-  }
-  const probability = clampProbHigh(adjustedProb);
-  const fo = fairOdds(probability);
+  // Probabilities come from the normalized distribution, not agreement bonuses.
+  const probability = probBlend;
+  const fo = 1 / probability;
   const bo = resolveBookOdds(probability, "1x2", selection, ctx.marketOdds, undefined, ctx.bestBookOdds);
   // Persist the goal model fit on the context so genOu/genBtts/genCorrectScore
   // can reuse it (avoids refitting).
@@ -1976,25 +1934,37 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
   // ctx.goalModelFit so genOu/genBtts/genCorrectScore can reuse the same fit.
   const ctxWithGoal: MatchContext = ctx;
 
-  // Derivative markets derived from 1X2 probabilities — these give users
-  // alternative ways to bet the same prediction. Double Chance is the safest
-  // (lowest odds, highest probability); DNB removes draw-risk while keeping
-  // reasonable odds (often HIGHER than straight 1X2 for the favored side).
-  preds.push(genDoubleChance(ctxWithGoal));
-  preds.push(genDnb(ctxWithGoal));
-  preds.push(genHtFt(ctxWithGoal));
-  preds.push(genBtts(ctxWithGoal));
-  preds.push(genWinBtts(ctxWithGoal));
-  preds.push(genOu(ctxWithGoal, "ou15", 1.5));
-  preds.push(genOu(ctxWithGoal, "ou25", 2.5));
-  preds.push(genOu(ctxWithGoal, "ou35", 3.5));
-  preds.push(genAsianHandicap(ctxWithGoal));
-  preds.push(genCornersOu(ctxWithGoal));
-  preds.push(genCornersFirst(ctxWithGoal));
-  preds.push(genCardsOu(ctxWithGoal));
-  preds.push(genCorrectScore(ctxWithGoal));
-  // Bet builder uses the others
-  preds.push(genBetBuilder(ctxWithGoal, preds));
+  // Supported goal markets all share the same fitted distribution.
+  const fit = ctxWithGoal.goalModelFit;
+  if (fit) {
+    const v = goalModel1X2(fit);
+    const add = (market: string, selection: string, probability: number) => {
+      preds.push({ market, selection, probability, confidence: Math.round(probability * 100),
+        fairOdds: 1 / probability, isTopPick: false, isValueBet: false,
+        coverage: "inferred", consensusSources: 0, sources: [] });
+    };
+    const dc = [["1X", v.pHome + v.pDraw], ["X2", v.pAway + v.pDraw], ["12", v.pHome + v.pAway]] as const;
+    const dcBest = [...dc].sort((a,b) => b[1] - a[1])[0];
+    add("double_chance", dcBest[0], dcBest[1]);
+    const home = v.pHome >= v.pAway;
+    add("dnb", (home ? ctx.homeTeam : ctx.awayTeam) + " DNB", Math.max(v.pHome, v.pAway) / (v.pHome + v.pAway));
+    const htft = [...goalModelHtFt(fit)].sort((a,b) => b[1] - a[1])[0];
+    add("htft", htft[0], htft[1]);
+    const bt = goalModelBtts(fit);
+    add("btts", bt.pYes >= bt.pNo ? "yes" : "no", Math.max(bt.pYes, bt.pNo));
+    const win = goalModelWinBtts(fit);
+    add("win_btts", (win.home >= win.away ? ctx.homeTeam : ctx.awayTeam) + " win + BTTS", Math.max(win.home, win.away));
+    for (const [market,line] of [["ou15",1.5],["ou25",2.5],["ou35",3.5]] as const) {
+      const o = goalModelOverUnder(fit,line);
+      add(market, o.pOver >= o.pUnder ? "over" : "under", Math.max(o.pOver,o.pUnder));
+    }
+    const cs = goalModelMostLikelyScore(fit);
+    add("correct_score",cs.score,cs.probability);
+    add("bet_builder","btts: yes + ou25: over",goalModelBttsOver25(fit));
+    // No reliable corner/card/handicap input yet. Withhold rather than invent.
+  } else {
+    return []; // No fitted distribution: do not publish manufactured fallback markets.
+  }
 
   // ── Post-process: fill isSafePick + consensusSources + consensus boost ──────
   // For each prediction, apply the consensus boost (compounds with the boost
@@ -2016,20 +1986,6 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
     if (p.consensusSources === undefined) {
       p.consensusSources = p.sources.length;
     }
-    // Apply consensus boost to non-1X2 markets too (1X2 already done above)
-    if (p.market !== "1x2" && p.market !== "double_chance" && p.market !== "dnb" && p.consensusSources > 0) {
-      const boosted = p.probability + consensusBoost(p.consensusSources);
-      p.probability = clampProbHigh(boosted);
-      p.confidence = Math.round(p.probability * 100);
-      p.fairOdds = fairOdds(p.probability);
-      // IMPORTANT: do NOT recompute bookOdds here. The bookmaker's offered
-      // odds (set by gen*() based on the pre-boost probability) represents
-      // the actual market line. Our consensus boost reflects increased
-      // MODEL confidence — it doesn't move the market. So the edge correctly
-      // INCREASES after the boost, which is exactly what we want: broad
-      // consensus should produce positive-edge value bets.
-      p.edge = edge(p.probability, p.bookOdds ?? bookOdds(p.probability, p.market));
-    }
     // isSafePick — true when this pick is the lower-risk side of its market.
     // For binary markets, the engine's pick is "safe" if its probability is
     // >= 0.55 (clear lean). For 1X2, "safe" if probability >= 0.50 (favorite).
@@ -2047,29 +2003,22 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
       p.isSafePick = false;
     }
 
-    // ── Line-shopping enrichment ───────────────────────────────────────────
-    // Re-resolve book odds with the detailed version to attach best-book,
-    // books-shopped, and shop-savings metadata. Skipped for stubs (no real
-    // price anyway) to keep the card honest.
-    if (p.coverage !== "stub" && p.bookOdds && p.bookOdds > 1) {
-      const detailed = resolveBookOddsDetailed(
-        p.probability,
-        p.market,
-        p.selection,
-        ctx.marketOdds,
-        0.985,
-        ctx.bestBookOdds
-      );
-      // Only overwrite if the detailed resolver actually returned a real
-      // best-book price (otherwise keep the gen*() resolver's price, which
-      // may have used realOddsBoost on a single-book line).
-      if (detailed.bestBook) {
-        p.bookOdds = detailed.price;
-        p.edge = edge(p.probability, p.bookOdds);
-      }
-      p.bestBook = detailed.bestBook ?? p.bestBook;
-      p.booksShopped = Math.max(p.booksShopped ?? 0, detailed.booksShopped);
-      p.shopSavingsPct = Math.max(p.shopSavingsPct ?? 0, detailed.shopSavingsPct);
+    // Only observed prices may generate edge or value flags. Derived/model prices
+    // are fairOdds, not available bookmaker quotes.
+    const detailed = resolveBookOddsDetailed(p.probability, p.market, p.selection, ctx.marketOdds, 1, ctx.bestBookOdds);
+    if (p.coverage !== "stub" && detailed.booksShopped > 0) {
+      p.bookOdds = detailed.price;
+      p.edge = p.probability * detailed.price - 1;
+      p.bestBook = detailed.bestBook ?? undefined;
+      p.booksShopped = detailed.booksShopped;
+      p.shopSavingsPct = 0;
+    } else {
+      p.bookOdds = undefined;
+      p.edge = undefined;
+      p.bestBook = undefined;
+      p.booksShopped = 0;
+      p.shopSavingsPct = 0;
+      p.isSafePick = false;
     }
   }
 
@@ -2090,7 +2039,7 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
   // — enough to break ties in favor of higher-odds picks but not enough to
   // override a clearly safer low-odds favorite.
   const EXCLUDED_TOP_PICK_MARKETS = new Set(["bet_builder", "win_btts", "correct_score", "htft"]);
-  const eligible = preds.filter((p) => !EXCLUDED_TOP_PICK_MARKETS.has(p.market));
+  const eligible = preds.filter((p) => !EXCLUDED_TOP_PICK_MARKETS.has(p.market) && p.coverage !== "stub" && (p.booksShopped ?? 0) > 0);
   if (eligible.length > 0) {
     const TOP_PICK_MIN_PROB = ENGINE_CONFIG.TOP_PICK_MIN_PROB;
     const SWEET_LOW = ENGINE_CONFIG.TOP_PICK_SWEET_LOW;
@@ -2173,10 +2122,8 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
   // Consensus bonus still applies: 3+ agreeing sources add +0.04 to edge,
   // 2 sources add +0.02. This rewards broad agreement beyond the hard filter.
   for (const p of preds) {
-    const sources = p.sources.length;
-    const consensusBonus = sources >= 3 ? 0.04 : sources >= 2 ? 0.02 : 0;
-    const adjustedEdge = (p.edge ?? 0) + consensusBonus;
-    p.edge = adjustedEdge;
+    if (p.edge === undefined || !p.bookOdds || (p.booksShopped ?? 0) === 0) continue;
+    const adjustedEdge = p.edge;
     const odds = p.bookOdds ?? 0;
     // NEW: per-market edge surcharge — raises the bar for noisy markets
     const surcharge = marketEdgeSurcharge(p.market, ctx.marketQuality);
@@ -2222,7 +2169,7 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
   // subset — UI shows them in a dedicated tab so users can find higher-odds
   // investment-grade picks at a glance.
   for (const p of preds) {
-    if (!isSafeHighOddsPick(p, {
+    if ((p.booksShopped ?? 0) === 0 || !isSafeHighOddsPick(p, {
       marketLeagueClv: ctx.marketLeagueClv,
       leagueId: ctx.leagueId ?? null,
       marketQuality: ctx.marketQuality,
@@ -2264,7 +2211,7 @@ export async function generatePredictionsForDate(
 }> {
   const force = options?.force === true;
   const matches = await db.match.findMany({
-    where: { matchDate: dateStr },
+    where: { matchDate: dateStr, status: "scheduled", kickoffUtc: { gt: new Date() } },
     include: {
       rawPredictions: { include: { source: true } },
     },
@@ -2378,6 +2325,16 @@ export async function generatePredictionsForDate(
   const pending: PendingPrediction[] = [];
 
   for (const match of matches) {
+    if (match.kickoffUtc.getTime() <= Date.now()) { skippedMatches++; continue; }
+    const trustedRaw = match.rawPredictions.filter(rp => {
+      if (!rp.source.enabled) return false;
+      try {
+        const payload = JSON.parse(rp.payloadJson);
+        const capture = Date.parse(payload.raw?.capturedAt ?? "");
+        return ["espn", "football_data", "the_odds_api"].includes(rp.source.name) && ["1", "X", "2"].includes(payload["1x2"]) && Number.isFinite(capture) && capture < match.kickoffUtc.getTime() && capture <= Date.now();
+      } catch { return false; }
+    });
+    if (!trustedRaw.length) { skippedMatches++; continue; }
     // ── Immutability guard ───────────────────────────────────────────────────
     // Once a prediction has been officially made (persisted + displayed), it
     // must NOT be mutated by subsequent pipeline runs. The user relies on
@@ -2436,7 +2393,7 @@ export async function generatePredictionsForDate(
       // ── NEW (gaps B6 + B10): per-market rolling quality map ──────────────
       marketQuality: marketQualityMap,
       // ── NEW (gap A2): parsed odds-snapshot timeline for steam-move detection
-      oddsSnapshots: parseOddsSnapshots(match.oddsSnapshotsJson),
+      oddsSnapshots: null, // legacy timeline lacks verified provenance
       // Parse real market odds from oddsJson — these OVERRIDE synthesized
       // bookOdds whenever a market+selection match is available.
       marketOdds: parseMarketOdds(match.oddsJson),
@@ -2449,7 +2406,7 @@ export async function generatePredictionsForDate(
       injuries: parseInjuryReport(match.injuriesJson),
       // ── D3: Weather forecast (Open-Meteo) ────────────────────────────────
       weather: parseWeather(match.weatherJson),
-      rawPredictions: match.rawPredictions.map((rp) => {
+      rawPredictions: trustedRaw.map((rp) => {
         // ── Per-league calibration cascade ──────────────────────────────────
         // 1. If we have a (source, league) Platt fit with enough samples → use it.
         // 2. Else fall back to the source-global Platt params.
@@ -2495,7 +2452,7 @@ export async function generatePredictionsForDate(
       // Compute Kelly stake for top picks and value bets
       let kellyFraction: number | null = null;
       let recommendedStake: number | null = null;
-      if ((p.isTopPick || p.isValueBet) && p.bookOdds && p.bookOdds > 1) {
+      if ((p.isTopPick || p.isValueBet) && (p.booksShopped ?? 0) > 0 && p.bookOdds && p.bookOdds > 1) {
         const k = kellyStake(p.probability, p.bookOdds);
         kellyFraction = k.fullKelly;
         recommendedStake = k.recommendedStake;
@@ -2782,7 +2739,8 @@ function parseOddsSnapshots(
 export function parseMarketOdds(oddsJson: string | null): MatchContext["marketOdds"] {
   if (!oddsJson) return null;
   try {
-    const raw = JSON.parse(oddsJson) as Record<string, unknown>;
+    const raw = observedEnvelope(oddsJson);
+    if (!raw) return null;
     const num = (v: unknown): number | null => {
       if (typeof v === "number" && v > 1.0 && Number.isFinite(v)) return v;
       return null;

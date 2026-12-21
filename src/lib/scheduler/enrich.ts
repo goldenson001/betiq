@@ -82,7 +82,7 @@ export async function enrichMatchContext(
           // ── Determine what needs fetching ────────────────────────────────
           const hasInjuries = !force && !!match.injuriesJson;
           const hasWeather = !force && !!match.weatherJson;
-          const hasBestBook = !force && !!match.bestBookOddsJson;
+          const hasBestBook = !force && !!match.bestBookOddsJson && match.bestBookOddsJson.includes('"__observedOddsV2":true');
 
           // ── 1. Best-book odds (cheap — extracted from existing raw payload)
           // ─────────────────────────────────────────────────────────────────
