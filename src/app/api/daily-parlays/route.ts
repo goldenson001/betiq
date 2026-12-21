@@ -19,6 +19,7 @@ import { getGeminiModel } from "@/lib/ai/gemini-learning";
 import { loadAnalyses } from "@/lib/ai/analyses-store";
 import { buildBttsWinMulti } from "@/lib/ai/btts-win-multi";
 import {loadEnsemble} from "@/lib/ai/ensemble-store";
+import {modelPerformance,frozenPerformance} from "@/lib/ai/ensemble-performance";
 import {buildModelParlays} from "@/lib/ai/ensemble-parlays";
 import {validDate} from "@/lib/admin/job-policy";
 import { AI_STATUS_KEY } from "@/lib/ai/match-analysis";
@@ -38,12 +39,12 @@ function shiftDate(date: string, days: number): string {
 
 const SELECT = {
   id: true, matchDate: true, kickoffUtc: true, kickoffBrussels: true,
-  homeTeam: true, awayTeam: true, status: true, homeScore: true, awayScore: true,
+  homeTeam: true, awayTeam: true, status: true, homeScore: true, awayScore: true, htHomeScore:true, htAwayScore:true, corners:true, cards:true, resultProcessed:true,
   oddsJson: true, bestBookOddsJson: true, h2hJson: true, createdAt: true, leagueId: true,
   homeForm: true, awayForm: true,
   league: { select: { name: true } },
   predictions: {
-    where: { market: { in: ["1x2", "double_chance", "ou25", "ou15", "ou35", "btts"] } },
+    where: { market: { in: ["1x2", "double_chance", "ou25", "ou15", "ou35", "btts", "dnb", "asian_handicap", "htft", "correct_score", "win_btts", "corners_ou", "cards_ou", "bet_builder"] } },
     select: { market: true, selection: true, probability: true, coverage: true },
   },
 } as const;
@@ -109,10 +110,14 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const ensemble=await loadEnsemble(todayKept);
+    const pastKept=[...byDate.values()].flatMap(ms=>dedupeForDisplay(ms).kept);
+    const ensemble=await loadEnsemble([...todayKept,...pastKept]);
+    const snapshots=await db.modelState.findMany({where:{key:{in:pastDates.map(d=>"ensemble:parlays:v1:"+d)}},select:{notes:true}});
+    const frozenRecord=frozenPerformance(snapshots.flatMap(r=>{try{return r.notes?[JSON.parse(r.notes)]:[];}catch{return [];} }),past);
+    const performance=modelPerformance(pastKept,ensemble.models,ensemble.byMatch);
     const modelParlays=buildModelParlays(todayKept,ensemble.models,ensemble.byMatch);
     return NextResponse.json({
-      ok: true, date, ensemble:{...ensemble,groups:modelParlays}, ...built, record, history: days,
+      ok: true, date, ensemble:{models:ensemble.models,byMatch:Object.fromEntries(todayKept.map(m=>[m.id,ensemble.byMatch[m.id]??{}])),groups:modelParlays,performance,frozenRecord}, ...built, record, history: days,
       gemini: { ...gemini, record: geminiRecord, run: geminiRun, multi: { ...multi, record: multiRecord } },
     });
   } catch (err) {
