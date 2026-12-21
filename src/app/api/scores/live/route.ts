@@ -20,6 +20,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { requireJobAccess } from "@/lib/admin/job-access";
+import { validDate } from "@/lib/admin/job-policy";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
 import { fetchEspnResults, type EspnMatchResult } from "@/lib/scrapers/espn";
@@ -98,15 +100,22 @@ interface ScoresLiveResponse {
   error?: string;
 }
 
-export async function GET(req: NextRequest): Promise<NextResponse<ScoresLiveResponse>> {
+async function run(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const date = searchParams.get("date") ?? brusselsDateString();
+
+  if (!validDate(date)) return NextResponse.json({ ok: false, error: "Invalid date" }, { status: 400 });
+  const refresh = req.method === "POST";
+  if (refresh) {
+    const denied = await requireJobAccess(req);
+    if (denied) return denied;
+  }
 
   // ── Step 1: Fetch live scores from ESPN ─────────────────────────────────
   let espnResults: EspnMatchResult[] = [];
   let espnPolled = false;
   let espnError: string | undefined;
-  try {
+  if (refresh) try {
     espnResults = await fetchEspnResults(date);
     espnPolled = true;
   } catch (err) {
@@ -302,7 +311,7 @@ export async function GET(req: NextRequest): Promise<NextResponse<ScoresLiveResp
     // feedback loop (source weight updates, Brier, CLV, etc.) here — that's
     // still the cron's job. We just mark the parlay's won/lost flag so the UI
     // reflects reality.
-    if (allDecided && !p.evaluated) {
+    if (refresh && allDecided && !p.evaluated) {
       try {
         await db.parlay.update({
           where: { id: p.id },
@@ -339,7 +348,7 @@ export async function GET(req: NextRequest): Promise<NextResponse<ScoresLiveResp
     cancelled: matchViews.filter((m) => m.status === "cancelled").length,
   };
 
-  return NextResponse.json({
+  return NextResponse.json<ScoresLiveResponse>({
     ok: true,
     date,
     lastUpdated: new Date().toISOString(),
@@ -350,3 +359,7 @@ export async function GET(req: NextRequest): Promise<NextResponse<ScoresLiveResp
     error: espnError,
   });
 }
+
+// Public GET reads stored results. Only authorized POST refreshes and writes.
+export const GET = run;
+export const POST = run;

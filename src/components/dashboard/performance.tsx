@@ -203,20 +203,20 @@ export function PerformanceDashboard({
 
   // Running totals, so one small day can't throw the chart off (a single
   // won accumulator used to show as a +400% spike).
-  let cumBets = 0, cumProfit = 0, cumParlays = 0, cumParlayProfit = 0, cumPicks = 0, cumCorrect = 0;
-  const chartData = snapshots.map((s) => {
-    const x = s as SnapshotView & { pricedBets?: number; pricedProfit?: number; parlayProfit?: number };
-    cumPicks += s.totalPredictions;
-    cumCorrect += s.correctPredictions;
-    cumBets += x.pricedBets ?? 0;
-    cumProfit += x.pricedProfit ?? 0;
-    cumParlays += s.parlaysMade;
-    cumParlayProfit += x.parlayProfit ?? 0;
+  const chartData = snapshots.map((s, i) => {
+    const cumulative = snapshots.slice(0, i + 1).reduce((a, day) => {
+      const x = day as SnapshotView & { pricedBets?: number; pricedProfit?: number; parlayProfit?: number };
+      return {
+        picks: a.picks + day.totalPredictions, correct: a.correct + day.correctPredictions,
+        bets: a.bets + (x.pricedBets ?? 0), profit: a.profit + (x.pricedProfit ?? 0),
+        parlays: a.parlays + day.parlaysMade, parlayProfit: a.parlayProfit + (x.parlayProfit ?? 0),
+      };
+    }, { picks: 0, correct: 0, bets: 0, profit: 0, parlays: 0, parlayProfit: 0 });
     return {
-      date: s.date.slice(5), // MM-DD
-      winRate: cumPicks ? cumCorrect / cumPicks : 0,
-      roi: cumBets ? cumProfit / cumBets : s.roi,
-      parlayRoi: cumParlays ? cumParlayProfit / cumParlays : 0,
+      date: s.date.slice(5),
+      winRate: cumulative.picks ? cumulative.correct / cumulative.picks : 0,
+      roi: cumulative.bets ? cumulative.profit / cumulative.bets : s.roi,
+      parlayRoi: cumulative.parlays ? cumulative.parlayProfit / cumulative.parlays : 0,
     };
   });
 

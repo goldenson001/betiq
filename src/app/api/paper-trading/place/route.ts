@@ -14,6 +14,7 @@
  * Owner-gated: paper-trading P&L is real to the user, even if it's virtual
  * money — we don't expose this endpoint to non-owners.
  */
+import { sameOriginPost } from "@/lib/admin/job-policy";
 import { NextRequest, NextResponse } from "next/server";
 import { autoPlaceTopBetsForDate } from "@/lib/audit/paper-trading";
 import { requireOwner } from "@/lib/admin/auth";
@@ -22,6 +23,7 @@ import { brusselsDateString } from "@/lib/time/brussels";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
+  if (!sameOriginPost(request.method, request.headers.get("origin"), request.url)) return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
   const { ok, response } = await requireOwner(request);
   if (!ok) return response;
 
@@ -49,7 +51,3 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// GET alias for convenience (same behavior, easier to call from a button)
-export async function GET(request: NextRequest) {
-  return POST(request);
-}

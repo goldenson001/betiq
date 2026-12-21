@@ -16,10 +16,11 @@ const PIPELINE_KEY = "last_pipeline_run_date";
 
 let timer: NodeJS.Timeout | null = null;
 let booted = false;
+let running = false;
 
 async function getLastRunDate(): Promise<string | null> {
   const row = await db.modelState.findUnique({ where: { key: PIPELINE_KEY } });
-  return row ? String(row.value) : null;
+  return row?.notes ?? null;
 }
 
 async function setLastRunDate(date: string): Promise<void> {
@@ -33,16 +34,18 @@ async function setLastRunDate(date: string): Promise<void> {
 }
 
 async function runPipelineIfNeeded(targetDate?: string): Promise<void> {
+  if (running) return;
+  running = true;
   const dateStr = targetDate ?? brusselsDateString();
-  const last = await getLastRunDate();
-  if (last === dateStr) return; // already ran today
   try {
+    const last = await getLastRunDate();
+    if (last === dateStr) return;
     await runDailyPipeline(dateStr);
     await setLastRunDate(dateStr);
     console.log(`[scheduler] Pipeline completed for ${dateStr}`);
   } catch (err) {
     console.error("[scheduler] Pipeline failed:", err);
-  }
+  } finally { running = false; }
 }
 
 export function startScheduler(): void {
@@ -54,29 +57,20 @@ export function startScheduler(): void {
     console.error("[scheduler] Boot pipeline error:", err)
   );
 
-  // Schedule next 00:00 Brussels
-  const nextMidnight = nextMidnightBrussels();
-  const msUntilMidnight = nextMidnight.getTime() - Date.now();
-  setTimeout(() => {
-    runPipelineIfNeeded().catch((err) =>
-      console.error("[scheduler] Midnight pipeline error:", err)
-    );
-    // Then set up a recurring 24h timer
-    timer = setInterval(() => {
-      runPipelineIfNeeded().catch((err) =>
-        console.error("[scheduler] Interval pipeline error:", err)
-      );
-    }, 24 * 60 * 60 * 1000);
-  }, msUntilMidnight);
-
-  console.log(
-    `[scheduler] Next pipeline run scheduled for ${nextMidnight.toISOString()} (${msUntilMidnight / 1000 / 60} min from now)`
-  );
+  // Recalculate the next local midnight after each run (handles DST).
+  function scheduleNext() {
+    if (!booted) return;
+    timer = setTimeout(async () => {
+      await runPipelineIfNeeded();
+      scheduleNext();
+    }, Math.max(1000, nextMidnightBrussels().getTime() - Date.now()));
+  }
+  scheduleNext();
 }
 
 export function stopScheduler(): void {
   if (timer) {
-    clearInterval(timer);
+    clearTimeout(timer);
     timer = null;
   }
   booted = false;

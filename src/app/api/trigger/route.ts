@@ -8,6 +8,8 @@
  *   - phase=scrape|predict|parlays|feedback|snapshot|enrich|all (default: all)
  */
 
+import { requireJobAccess, dispatchDailyAnalysis } from "@/lib/admin/job-access";
+import { validDate } from "@/lib/admin/job-policy";
 import { NextRequest, NextResponse, after } from "next/server";
 import { runDailyPipeline } from "@/lib/scheduler/pipeline";
 import { runAllScrapers } from "@/lib/scrapers/orchestrator";
@@ -25,7 +27,6 @@ export const dynamic = "force-dynamic";
 
 function friendlyError(err: unknown): { status: number; body: Record<string, unknown> } {
   const msg = err instanceof Error ? err.message : String(err);
-  const stack = err instanceof Error ? err.stack : undefined;
 
   // Database not reachable / not configured
   if (
@@ -39,7 +40,7 @@ function friendlyError(err: unknown): { status: number; body: Record<string, unk
       body: {
         ok: false,
         error: "Database connection failed.",
-        detail: msg,
+        
         hint:
           "Set DATABASE_URL in Vercel → Project → Settings → Environment Variables. " +
           "Use a PostgreSQL connection string (e.g. Neon, Supabase). SQLite is not supported on Vercel.",
@@ -59,7 +60,7 @@ function friendlyError(err: unknown): { status: number; body: Record<string, unk
       body: {
         ok: false,
         error: "Database schema not applied.",
-        detail: msg,
+        
         hint:
           "Run `npx prisma db push` against your DATABASE_URL from a local terminal, or use the prisma migrate CLI. The schema is in prisma/schema.prisma.",
       },
@@ -70,8 +71,7 @@ function friendlyError(err: unknown): { status: number; body: Record<string, unk
     status: 500,
     body: {
       ok: false,
-      error: msg,
-      stack: process.env.NODE_ENV === "production" ? undefined : stack,
+      error: "Pipeline failed",
     },
   };
 }
@@ -80,13 +80,15 @@ function friendlyError(err: unknown): { status: number; body: Record<string, unk
  * Keep Gemini in sync: whenever predictions are (re)built, Gemini analyses
  * the same date right afterwards, in the background (lib/ai, /api/ai/daily).
  */
-function syncGemini(req: NextRequest, date: string) {
+function syncGemini(date: string) {
   if (!process.env.GEMINI_API_KEY && !process.env.Gemini_api && !process.env.GOOGLE_API_KEY) return;
-  const url = `${new URL(req.url).origin}/api/ai/daily?date=${date}`;
-  after(async () => { try { await fetch(url, { cache: "no-store" }); } catch { /* cron retries */ } });
+  after(async () => { try { await dispatchDailyAnalysis(date); } catch { /* cron retries */ } });
 }
 
-export async function GET(req: NextRequest) {
+async function run(req: NextRequest) {
+  const denied = await requireJobAccess(req);
+  if (denied) return denied;
+
   const { searchParams } = new URL(req.url);
   const date = searchParams.get("date") ?? brusselsDateString();
   const phase = searchParams.get("phase") ?? "all";
@@ -100,7 +102,13 @@ export async function GET(req: NextRequest) {
   // been played — it would wipe evaluation results (evaluated/correct/clv).
   // Safe to use before kickoff if you want to refresh picks after a scraper
   // bug fix or a source-weight recalibration.
-  const force = searchParams.get("force") === "true";
+  if (!validDate(date) || !["scrape", "predict", "parlays", "feedback", "snapshot", "enrich", "all"].includes(phase)) {
+    return NextResponse.json({ ok: false, error: "Invalid date or phase" }, { status: 400 });
+  }
+  if (searchParams.get("force") === "true") {
+    return NextResponse.json({ ok: false, error: "Destructive force rebuild disabled; preserve historical predictions." }, { status: 400 });
+  }
+  const force = false;
 
   try {
     if (phase === "scrape") {
@@ -109,7 +117,7 @@ export async function GET(req: NextRequest) {
     }
     if (phase === "predict") {
       const result = await generatePredictionsForDate(date, { force });
-      syncGemini(req, date);
+      syncGemini(date);
       return NextResponse.json({ ok: true, phase, date, force, result });
     }
     if (phase === "parlays") {
@@ -146,10 +154,13 @@ export async function GET(req: NextRequest) {
       create: { key: "last_pipeline_run_date", value: parseFloat(date.replace(/-/g, "")), notes: date },
       update: { value: parseFloat(date.replace(/-/g, "")), notes: date },
     });
-    syncGemini(req, date);
+    syncGemini(date);
     return NextResponse.json({ ok: true, phase, date, force, result });
   } catch (err) {
     const { status, body } = friendlyError(err);
     return NextResponse.json(body, { status });
   }
 }
+
+export const GET = run;
+export const POST = run;

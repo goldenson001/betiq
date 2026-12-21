@@ -8,9 +8,9 @@
  *
  *   Pattern: the owner sets `SITE_OWNER_TOKEN` in env. Once, they visit
  *   `/?unlock=<token>` (or any path with `?unlock=<token>`). The server
- *   validates the token, sets a 10-year HTTP-only cookie `betiq_owner`, and
+ *   validates the token, sets a 30-day HTTP-only cookie `betiq_owner`, and
  *   redirects to the page without the query param. From then on, that browser
- *   is permanently "unlocked" — no modal, no login, no friction, exactly
+ *   is unlocked for 30 days — no modal, no login, no friction, exactly
  *   like the Performance tab being visible only to them.
  *
  *   Regular visitors (no cookie) never see the Won History tab, the API
@@ -28,13 +28,14 @@
  *     unlock = no owner access.
  */
 
+import { timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { NextRequest } from "next/server";
 
 const COOKIE_NAME = "betiq_owner";
-// 10-year cookie lifetime — once unlocked, the owner never has to re-unlock
+// 30-day cookie lifetime — once unlocked, the owner never has to re-unlock
 // on that device. They can manually clear via ?lock=1 if they want.
-const COOKIE_MAX_AGE = 60 * 60 * 24 * 365 * 10;
+const COOKIE_MAX_AGE = 60 * 60 * 24 * 30;
 
 /** Read the configured owner token, or null when none is set in prod. */
 export function getOwnerToken(): string | null {
@@ -70,11 +71,7 @@ function safeEqual(a: string, b: string): boolean {
   if (typeof a !== "string" || typeof b !== "string") return false;
   const ba = Buffer.from(a, "utf8");
   const bb = Buffer.from(b, "utf8");
-  if (ba.length !== bb.length) {
-    ba.compare(bb); // keep timing roughly constant
-    return false;
-  }
-  return ba.compare(bb) === 0;
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
 /** Verify a candidate token against the configured owner token. */
@@ -111,7 +108,7 @@ async function signCookie(issuedAtMs: number): Promise<string> {
   return `${payload}.${sigB64}`;
 }
 
-/** Verify a cookie value's signature. (No expiry — cookie is intentionally long-lived.) */
+/** Verify a cookie value's signature. (Enforce server-side expiration.) */
 async function verifyCookie(value: string): Promise<boolean> {
   if (!value || typeof value !== "string") return false;
   const dot = value.indexOf(".");
@@ -121,7 +118,7 @@ async function verifyCookie(value: string): Promise<boolean> {
   const issuedAtMs = Number(payload);
   if (!Number.isFinite(issuedAtMs)) return false;
   // Sanity: issuedAt shouldn't be in the future (clock-skew tolerance: 1 day)
-  if (issuedAtMs > Date.now() + 86_400_000) return false;
+  if (issuedAtMs > Date.now() + 60_000 || issuedAtMs < Date.now() - COOKIE_MAX_AGE * 1000) return false;
 
   let secret: string;
   try {
@@ -161,7 +158,7 @@ export async function issueOwnerCookie(): Promise<void> {
     name: COOKIE_NAME,
     value,
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: "strict",
     secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: COOKIE_MAX_AGE,

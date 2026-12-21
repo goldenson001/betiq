@@ -1,5 +1,5 @@
 /**
- * GET /api/dedupe
+ * POST /api/dedupe
  * ───────────────
  * Manually triggers match deduplication. Useful as a one-time cleanup after
  * deploying the externalId-format fix — the user can hit this once to merge
@@ -12,13 +12,17 @@
  * Returns the DedupeResult summary.
  */
 
+import { requireJobAccess } from "@/lib/admin/job-access";
 import { NextRequest, NextResponse } from "next/server";
 import { dedupeMatches } from "@/lib/scrapers/dedupe";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-export async function GET(req: NextRequest) {
+export async function POST(req: NextRequest) {
+  const denied = await requireJobAccess(req);
+  if (denied) return denied;
+
   const { searchParams } = new URL(req.url);
   const scanAll = searchParams.get("all") === "1";
 

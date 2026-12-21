@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, betiq-v2]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -24,6 +24,7 @@ jobs:
       # No real Postgres needed for build-time checks.
       DATABASE_URL: "file:./ci.db"
       NEXT_TELEMETRY_DISABLED: "1"
+      DISABLE_SCHEDULER: "true"
 
     steps:
       - name: Checkout
@@ -56,6 +57,9 @@ jobs:
 
       - name: Apply CI database schema
         run: bunx prisma db push --skip-generate
+
+      - name: Security policy regression tests
+        run: bun test tests/job-policy.test.ts
 
       - name: Lint
         run: bun run lint

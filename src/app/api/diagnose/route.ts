@@ -4,29 +4,16 @@
  * No secrets are exposed; only first/last 4 chars of DATABASE_URL.
  */
 
-import { NextResponse } from "next/server";
+import { requireOwner } from "@/lib/admin/auth";
+import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
 
-function maskUrl(url: string): string {
-  if (!url) return "(empty)";
-  // Hide password and host details
-  try {
-    if (url.startsWith("file:")) return `file:${url.slice(5).slice(0, 20)}...`;
-    const m = url.match(/^(postgresql|postgres):\/\/([^:]+):([^@]+)@(.+)$/);
-    if (m) {
-      const [, driver, user, _pw, rest] = m;
-      return `${driver}://${user}:***@${rest.slice(0, 30)}...`;
-    }
-    return url.slice(0, 20) + "...";
-  } catch {
-    return "(unparseable)";
-  }
-}
-
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const owner = await requireOwner(req);
+  if (!owner.ok) return owner.response!;
   const startedAt = Date.now();
   const env: Record<string, string | boolean | undefined> = {
     NODE_ENV: process.env.NODE_ENV,
@@ -34,7 +21,6 @@ export async function GET() {
     PORT: process.env.PORT,
     DISABLE_SCHEDULER: process.env.DISABLE_SCHEDULER,
     DATABASE_URL_set: !!process.env.DATABASE_URL,
-    DATABASE_URL_preview: process.env.DATABASE_URL ? maskUrl(process.env.DATABASE_URL) : "(unset)",
     NEXT_RUNTIME: process.env.NEXT_RUNTIME,
   };
 
@@ -51,7 +37,8 @@ export async function GET() {
     dbState = "ok";
   } catch (err) {
     dbState = "error";
-    dbError = err instanceof Error ? err.message : String(err);
+    console.error("[diagnose] DB unavailable", err);
+    dbError = "Database check failed";
   }
 
   return NextResponse.json({

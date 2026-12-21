@@ -3,13 +3,17 @@
  * (cron, nightly after results are in). Returns what it learned.
  */
 
-import { NextResponse } from "next/server";
+import { requireJobAccess } from "@/lib/admin/job-access";
+import { NextRequest, NextResponse } from "next/server";
 import { getGeminiModel } from "@/lib/ai/gemini-learning";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-export async function GET() {
+async function run(req: NextRequest) {
+  const denied = await requireJobAccess(req);
+  if (denied) return denied;
+
   const model = await getGeminiModel({ retrain: true });
   if (!model) return NextResponse.json({ ok: false, message: "Could not train the Gemini learning model." });
   return NextResponse.json({
@@ -22,3 +26,6 @@ export async function GET() {
     mistakes: model.mistakes,
   });
 }
+
+export const GET = run;
+export const POST = run;

@@ -3,6 +3,7 @@
  * GET /api/learning?retrain=1  → retrain now from all graded picks (also run by the daily cron)
  */
 
+import { requireJobAccess } from "@/lib/admin/job-access";
 import { NextRequest, NextResponse } from "next/server";
 import { getOutcomeModel } from "@/lib/learning/outcome-model";
 
@@ -24,8 +25,12 @@ const LABELS: Record<string, string> = {
   cards_ou: "Cards O/U",
 };
 
-export async function GET(req: NextRequest) {
+async function run(req: NextRequest) {
   const retrain = new URL(req.url).searchParams.get("retrain") === "1";
+  if (retrain) {
+    const denied = await requireJobAccess(req);
+    if (denied) return denied;
+  }
   const model = await getOutcomeModel({ retrain });
   if (!model) {
     return NextResponse.json({ ok: false, message: "Learning model not available yet." });
@@ -57,3 +62,6 @@ export async function GET(req: NextRequest) {
     markets,
   });
 }
+
+export const GET = run;
+export const POST = run;

@@ -11,6 +11,8 @@
  * Order: matches with real 1X2 prices first, earliest kick-off first.
  */
 
+import { requireJobAccess, dispatchDailyAnalysis } from "@/lib/admin/job-access";
+import { validDate } from "@/lib/admin/job-policy";
 import { NextRequest, NextResponse, after } from "next/server";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
@@ -33,11 +35,15 @@ async function saveStatus(s: Record<string, unknown>) {
   });
 }
 
-export async function GET(req: NextRequest) {
+async function run(req: NextRequest) {
+  const denied = await requireJobAccess(req);
+  if (denied) return denied;
+
   if (!geminiConfigured()) return NextResponse.json({ ok: false, message: "GEMINI_API_KEY is not set" });
   const url = new URL(req.url);
   const date = url.searchParams.get("date") ?? brusselsDateString();
   const chain = Number(url.searchParams.get("chain") ?? "0") || 0;
+  if (!validDate(date) || !Number.isInteger(chain) || chain < 0 || chain > MAX_CHAIN) return NextResponse.json({ ok: false, error: "Invalid date or chain" }, { status: 400 });
   const started = Date.now();
 
   const all = await db.match.findMany({
@@ -82,8 +88,10 @@ export async function GET(req: NextRequest) {
 
   // Not finished and not blocked by Gemini → continue in a fresh request.
   if (remaining > 0 && stopReason === "time" && chain < MAX_CHAIN) {
-    const next = `${url.origin}/api/ai/daily?date=${date}&chain=${chain + 1}`;
-    after(async () => { try { await fetch(next, { cache: "no-store" }); } catch { /* next cron retries */ } });
+    after(async () => { try { await dispatchDailyAnalysis(date, chain + 1); } catch { /* next cron retries */ } });
   }
   return NextResponse.json({ ok: true, date, chain, analysed, remaining, total: matches.length, stopReason });
 }
+
+export const GET = run;
+export const POST = run;

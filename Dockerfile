@@ -25,8 +25,6 @@ RUN apk add --no-cache libc6-compat openssl
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-# Generate Prisma client (needs schema)
-RUN npx prisma generate
 # Build Next.js standalone output
 RUN npm run build
 
@@ -63,5 +61,5 @@ EXPOSE 3000
 # tini handles signals properly for the scheduler's setInterval
 ENTRYPOINT ["/sbin/tini", "--"]
 
-# Apply schema (idempotent) then boot Next.js
-CMD ["sh", "-c", "npx prisma db push --skip-generate && node server.js"]
+# Schema changes are a separate reviewed deployment operation.
+CMD ["node", "server.js"]

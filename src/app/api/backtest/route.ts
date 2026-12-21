@@ -15,13 +15,15 @@
  * (earliest/latest date with finished matches) without running a backtest.
  */
 
+import { requireJobAccess } from "@/lib/admin/job-access";
+import { validDate } from "@/lib/admin/job-policy";
 import { NextRequest, NextResponse } from "next/server";
 import { runBacktest, getBacktestRange } from "@/lib/learning/backtest";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-export async function GET(req: NextRequest) {
+async function run(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const rangeOnly = searchParams.get("range") === "true";
   const startDate = searchParams.get("startDate");
@@ -32,6 +34,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, range });
   }
 
+  const denied = await requireJobAccess(req);
+  if (denied) return denied;
   if (!startDate || !endDate) {
     return NextResponse.json(
       { ok: false, error: "Missing startDate or endDate. Usage: /api/backtest?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD" },
@@ -40,8 +44,7 @@ export async function GET(req: NextRequest) {
   }
 
   // Validate date format
-  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
-  if (!dateRe.test(startDate) || !dateRe.test(endDate)) {
+  if (!validDate(startDate) || !validDate(endDate)) {
     return NextResponse.json(
       { ok: false, error: "Dates must be in YYYY-MM-DD format" },
       { status: 400 }
@@ -54,6 +57,7 @@ export async function GET(req: NextRequest) {
     );
   }
 
+  if (+new Date(endDate) - +new Date(startDate) > 29 * 86400000) return NextResponse.json({ ok: false, error: "Maximum 30 days per request" }, { status: 400 });
   try {
     const result = await runBacktest(startDate, endDate);
     return NextResponse.json({ ok: true, backtest: result });
@@ -65,3 +69,6 @@ export async function GET(req: NextRequest) {
     );
   }
 }
+
+export const GET = run;
+export const POST = run;

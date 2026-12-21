@@ -7,6 +7,7 @@
  *
  * Owner-gated. Use with caution — there is no undo.
  */
+import { sameOriginPost } from "@/lib/admin/job-policy";
 import { NextRequest, NextResponse } from "next/server";
 import { resetPaperBankroll } from "@/lib/audit/paper-trading";
 import { requireOwner } from "@/lib/admin/auth";
@@ -14,6 +15,7 @@ import { requireOwner } from "@/lib/admin/auth";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
+  if (!sameOriginPost(request.method, request.headers.get("origin"), request.url)) return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
   const { ok, response } = await requireOwner(request);
   if (!ok) return response;
 

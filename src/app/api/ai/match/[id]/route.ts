@@ -4,6 +4,7 @@
  * GET /api/ai/match/[id]?generate=1&refresh=1 → re-run (at most every 30 min)
  */
 
+import { requireJobAccess } from "@/lib/admin/job-access";
 import { NextRequest, NextResponse } from "next/server";
 import { analyzeMatch } from "@/lib/ai/match-analysis";
 import { geminiConfigured } from "@/lib/ai/gemini";
@@ -13,9 +14,13 @@ import { db } from "@/lib/db";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
-export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+async function run(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const sp = new URL(req.url).searchParams;
+  if (sp.get("generate") === "1" || sp.get("refresh") === "1") {
+    const denied = await requireJobAccess(req);
+    if (denied) return denied;
+  }
   try {
     const { analysis, status } = await analyzeMatch(id, {
       generate: sp.get("generate") === "1",
@@ -38,3 +43,6 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     );
   }
 }
+
+export const GET = run;
+export const POST = run;

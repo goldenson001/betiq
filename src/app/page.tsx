@@ -438,10 +438,10 @@ export default function Home() {
   useEffect(() => {
     let cancelled = false;
     async function autoFetch() {
-      if (!isFutureOrToday || !matchesEmpty || autoFetching) return;
+      if (!isOwner || !isFutureOrToday || !matchesEmpty || autoFetching) return;
       setAutoFetching(true);
       try {
-        const r = await fetch(`/api/trigger?phase=all&date=${date}`);
+        const r = await fetch(`/api/trigger?phase=all&date=${date}`, { method: "POST" });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         await r.json();
         // Invalidate the matches query so the UI refreshes with new data
@@ -457,8 +457,7 @@ export default function Home() {
     }
     autoFetch();
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [date, isFutureOrToday, matchesEmpty]);
+  }, [date, isFutureOrToday, matchesEmpty, isOwner]);
 
   const statsQuery = useQuery<StatsResponse>({
     queryKey: ["stats", date],
@@ -533,7 +532,7 @@ export default function Home() {
   const pollLiveScores = useCallback(async () => {
     setLivePolling(true);
     try {
-      const r = await fetch(`/api/scores/live?date=${date}`);
+      const r = await fetch(`/api/scores/live?date=${date}`, { method: isOwner ? "POST" : "GET" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const data = (await r.json()) as ScoresLiveResponse;
       setLiveData(data);
@@ -550,7 +549,7 @@ export default function Home() {
     } finally {
       setLivePolling(false);
     }
-  }, [date, queryClient]);
+  }, [date, queryClient, isOwner]);
 
   // Set up the 30s interval. Also re-poll immediately when `date` changes so
   // the user doesn't have to wait 30s to see live scores on the new date.
@@ -573,13 +572,12 @@ export default function Home() {
   // Subsequent polls only happen if the user turns auto-refresh back ON.
   useEffect(() => {
     pollLiveScores();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ── Mutations ───────────────────────────────────────────────────────────
   const triggerPipeline = useMutation({
     mutationFn: async (phase: string) => {
-      const r = await fetch(`/api/trigger?phase=${phase}&date=${date}`, { method: "GET" });
+      const r = await fetch(`/api/trigger?phase=${phase}&date=${date}`, { method: "POST" });
       if (!r.ok) {
         const body = await r.json().catch(() => ({}));
         const msg = body?.error || body?.hint || `HTTP ${r.status}`;
@@ -692,7 +690,7 @@ export default function Home() {
               variant="outline"
               size="sm"
               onClick={() => triggerPipeline.mutate("all")}
-              disabled={triggerPipeline.isPending}
+              disabled={!isOwner || triggerPipeline.isPending}
               className="gap-1.5 text-xs"
             >
               {triggerPipeline.isPending ? (

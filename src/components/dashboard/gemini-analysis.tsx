@@ -31,11 +31,13 @@ const CONF: Record<Pick["confidence"], string> = {
 export function GeminiAnalysis({ matchId }: { matchId: string }) {
   const [data, setData] = useState<Resp | null>(null);
   const [busy, setBusy] = useState(false);
+  const [isOwner, setIsOwner] = useState(false);
+  useEffect(() => { fetch("/api/owner/session").then(r => r.json()).then(d => setIsOwner(d.isOwner === true)).catch(() => setIsOwner(false)); }, []);
 
   const load = useCallback(async (generate = false, refresh = false) => {
     setBusy(generate);
     try {
-      const r = await fetch(`/api/ai/match/${matchId}${generate ? `?generate=1${refresh ? "&refresh=1" : ""}` : ""}`);
+      const r = await fetch(`/api/ai/match/${matchId}${generate ? `?generate=1${refresh ? "&refresh=1" : ""}` : ""}`, { method: generate ? "POST" : "GET" });
       setData(await r.json());
     } catch {
       setData({ ok: false, error: "Could not reach the AI analyst." });
@@ -53,7 +55,7 @@ export function GeminiAnalysis({ matchId }: { matchId: string }) {
         <h3 className="text-xs font-semibold uppercase tracking-wider flex items-center gap-1.5 text-violet-600 dark:text-violet-300">
           <Sparkles className="h-3.5 w-3.5" /> Gemini AI analysis
         </h3>
-        {a && data?.status !== "locked" && (
+        {isOwner && a && data?.status !== "locked" && (
           <button
             type="button"
             onClick={() => load(true, true)}
@@ -72,8 +74,8 @@ export function GeminiAnalysis({ matchId }: { matchId: string }) {
         <div className="text-xs text-muted-foreground">Gemini isn&apos;t connected yet (GEMINI_API_KEY missing on Vercel).</div>
       )}
       {data?.ok && !a && data.configured !== false && (
-        data.status === "locked" ? (
-          <div className="text-xs text-muted-foreground">No Gemini analysis was made before kick-off.</div>
+        data.status === "locked" || !isOwner ? (
+          <div className="text-xs text-muted-foreground">No saved analysis is available.</div>
         ) : (
           <button
             type="button"

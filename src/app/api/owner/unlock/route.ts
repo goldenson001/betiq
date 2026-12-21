@@ -2,7 +2,7 @@
  * GET /api/owner/unlock?token=<token>
  *
  * Validates the supplied token against SITE_OWNER_TOKEN env var. On success,
- * sets a 10-year HTTP-only signed cookie (`betiq_owner`) and redirects to `/`
+ * sets a 30-day HTTP-only signed cookie (`betiq_owner`) and redirects to `/`
  * (or to the `?next=` path if provided). On failure, returns 401.
  *
  * The owner only needs to visit this URL ONCE per browser. After that, the
@@ -55,6 +55,6 @@ export async function GET(req: NextRequest) {
   await issueOwnerCookie();
 
   // Safe-redirect: only allow same-origin relative paths.
-  const safeNext = next.startsWith("/") && !next.startsWith("//") ? next : "/";
+  const safeNext = next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/";
   return NextResponse.redirect(new URL(safeNext, req.url));
 }
