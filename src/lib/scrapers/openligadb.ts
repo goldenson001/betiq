@@ -45,6 +45,7 @@ import { db } from "@/lib/db";
 import type { ScrapeResult, ScrapedMatchData } from "@/lib/types";
 import { emptyScrapeResult } from "./base";
 import { normalizeTeam, makeExternalId } from "./normalize";
+import { brusselsDateString } from "@/lib/time/brussels";
 
 const SOURCE = "openligadb";
 const API_BASE = "https://api.openligadb.de";
@@ -58,6 +59,7 @@ const LEAGUES: Array<{
 }> = [
   { shortcut: "bl1", leagueName: "Bundesliga", country: "Germany" },
   { shortcut: "bl2", leagueName: "2. Bundesliga", country: "Germany" },
+  { shortcut: "bl3", leagueName: "3. Liga", country: "Germany" },
   { shortcut: "dfb", leagueName: "DFB Pokal", country: "Germany" },
 ];
 
@@ -121,7 +123,9 @@ interface OpenLigaDBMatch {
  */
 export async function scrapeOpenLigaDb(targetDate?: string): Promise<ScrapeResult> {
   const startedAt = new Date();
-  const date = targetDate ?? new Date().toISOString().slice(0, 10);
+  const date = targetDate ?? brusselsDateString();
+  const year = Number(date.slice(0, 4));
+  const season = Number(date.slice(5, 7)) >= 7 ? year : year - 1;
 
   const matches: ScrapedMatchData[] = [];
 
@@ -132,7 +136,7 @@ export async function scrapeOpenLigaDb(targetDate?: string): Promise<ScrapeResul
       // Returns ALL matches for the current season (up to ~350 for BL).
       // We filter by date client-side because OpenLigaDB doesn't support
       // date-filtered queries on the season endpoint.
-      const url = `${API_BASE}/getmatchdata/${league.shortcut}`;
+      const url = `${API_BASE}/getmatchdata/${league.shortcut}/${season}`;
       const res = await fetch(url, {
         signal: AbortSignal.timeout(10000),
         headers: { Accept: "application/json" },
@@ -147,15 +151,18 @@ export async function scrapeOpenLigaDb(targetDate?: string): Promise<ScrapeResul
     })
   );
 
+  let validFeeds = 0;
   for (const r of responses) {
     if (r.status !== "fulfilled") continue;
     const { league, data } = r.value;
     if (!Array.isArray(data)) continue;
+    validFeeds++;
 
     for (const m of data) {
       if (!m.matchDateTimeUTC) continue;
       const kickoffUtc = new Date(m.matchDateTimeUTC);
-      const matchDate = kickoffUtc.toISOString().slice(0, 10);
+      if (!Number.isFinite(kickoffUtc.getTime())) continue;
+      const matchDate = brusselsDateString(kickoffUtc);
       if (matchDate !== date) continue;
       if (!m.team1?.teamName || !m.team2?.teamName) continue;
 
@@ -237,6 +244,7 @@ export async function scrapeOpenLigaDb(targetDate?: string): Promise<ScrapeResul
     matches,
     startedAt,
     finishedAt: new Date(),
+    ...(validFeeds === 0 ? { error: "No valid OpenLigaDB league feeds" } : {}),
   };
 }
 

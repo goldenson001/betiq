@@ -272,9 +272,8 @@ export async function runAllScrapers(
           awayForm,
         },
         update: {
-          kickoffUtc: m.kickoffUtc,
-          kickoffBrussels: m.kickoffBrussels,
-          leagueId: league.id,
+          // Fixture-only fallback feeds must not replace a canonical kickoff or league.
+          ...(sr.source === "espn" ? { kickoffUtc: m.kickoffUtc, kickoffBrussels: m.kickoffBrussels, leagueId: league.id } : {}),
           ...(observedOdds ? { oddsJson: observedOdds } : {}),
           // Update H2H + form when ESPN provides fresh data (don't null-out existing)
           ...(h2hJson ? { h2hJson } : {}),

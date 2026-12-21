@@ -68,10 +68,18 @@ const LEAGUES: Array<{
 }> = [
   { code: "en.1", leagueName: "Premier League", country: "England" },
   { code: "en.2", leagueName: "Championship", country: "England" },
+  { code: "en.3", leagueName: "League One", country: "England" },
+  { code: "en.4", leagueName: "League Two", country: "England" },
   { code: "es.1", leagueName: "La Liga", country: "Spain" },
   { code: "it.1", leagueName: "Serie A", country: "Italy" },
   { code: "de.1", leagueName: "Bundesliga", country: "Germany" },
+  { code: "de.2", leagueName: "2. Bundesliga", country: "Germany" },
+  { code: "de.3", leagueName: "3. Liga", country: "Germany" },
   { code: "fr.1", leagueName: "Ligue 1", country: "France" },
+  { code: "fr.2", leagueName: "Ligue 2", country: "France" },
+  { code: "es.2", leagueName: "Segunda Division", country: "Spain" },
+  { code: "it.2", leagueName: "Serie B", country: "Italy" },
+  { code: "sco.1", leagueName: "Scottish Premiership", country: "Scotland" },
   { code: "nl.1", leagueName: "Eredivisie", country: "Netherlands" },
   { code: "pt.1", leagueName: "Primeira Liga", country: "Portugal" },
   { code: "be.1", leagueName: "First Division A", country: "Belgium" },
@@ -170,10 +178,12 @@ export async function scrapeOpenFootball(targetDate?: string): Promise<ScrapeRes
     })
   );
 
+  let validFeeds = 0;
   for (const r of responses) {
     if (r.status !== "fulfilled") continue;
     const { league, data } = r.value;
     if (!data || !Array.isArray(data.matches)) continue;
+    validFeeds++;
 
     for (const m of data.matches) {
       if (!m.date || !m.team1 || !m.team2) continue;
@@ -187,7 +197,8 @@ export async function scrapeOpenFootball(targetDate?: string): Promise<ScrapeRes
 
       // Build kickoff ISO — openfootball gives date + optional time (no tz).
       // Treat as UTC for BetIQ; the orchestrator will convert to Brussels tz.
-      const timeStr = m.time ?? "12:00";
+      if (!m.time || !/^([01]\d|2[0-3]):[0-5]\d$/.test(m.time)) continue;
+      const timeStr = m.time;
       const kickoffUtc = new Date(`${m.date}T${timeStr}:00Z`);
       const kickoffBrussels = kickoffUtc.toLocaleTimeString("en-GB", {
         hour: "2-digit",
@@ -230,5 +241,6 @@ export async function scrapeOpenFootball(targetDate?: string): Promise<ScrapeRes
     matches,
     startedAt,
     finishedAt: new Date(),
+    ...(validFeeds === 0 ? { error: "No valid OpenFootball league files for season" } : {}),
   };
 }

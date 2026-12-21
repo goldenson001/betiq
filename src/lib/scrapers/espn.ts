@@ -20,6 +20,7 @@
 import type { ScrapedMatchData, ScrapeResult, RawSourcePrediction, NormalizedMatch } from "@/lib/types";
 import { fetchWithRotation } from "./http";
 import { validPrice } from "./free-data-policy";
+import { discoverGlobalEvents, type LeagueSpec } from "./global-coverage";
 import { normalizeTeam, makeExternalId } from "./normalize";
 import { brusselsDateString, brusselsKickoffTime } from "@/lib/time/brussels";
 
@@ -30,12 +31,6 @@ const SOURCE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer";
 // League catalogue — ESPN's league slugs. Cover every major top-flight league,
 // plus second tiers, international, and youth competitions.
 // ──────────────────────────────────────────────────────────────────────────────
-
-interface LeagueSpec {
-  code: string;        // ESPN slug
-  name: string;        // Canonical name (matched by normalize.ts)
-  country: string;
-}
 
 export const LEAGUES: LeagueSpec[] = [
   // Top European leagues
@@ -262,7 +257,7 @@ export interface H2HSummary {
 
 function americanToDecimal(american: number | null | undefined): number | null {
   if (american === null || american === undefined || Number.isNaN(american)) return null;
-  if (american === 0) return 2.0;
+  if (!Number.isFinite(american) || american === 0) return null;
   if (american > 0) {
     // +500 → 6.00
     return 1 + american / 100;
@@ -346,6 +341,49 @@ async function fetchLeagueScoreboard(
  *
  * Zod-validated: same defensive pattern as fetchLeagueScoreboard.
  */
+async function fetchGlobalScoreboard(dateCompact: string): Promise<Array<{ league: LeagueSpec; event: EspnEvent }>> {
+  // One supplemental scoreboard and one league directory request; no keys.
+  // Limit retries on this optional path so a provider outage cannot delay the baseline.
+  const get = async (url: string): Promise<unknown> => {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { Accept: "application/json" } });
+      return response.ok ? await response.json() : null;
+    } catch { return null; }
+  };
+  const [scoreboard, catalogue] = await Promise.all([
+    get(`${SOURCE_URL}/all/scoreboard?dates=${dateCompact}&limit=1000`),
+    get("https://site.api.espn.com/apis/site/v2/leagues/dropdown?sport=soccer"),
+  ]);
+  return discoverGlobalEvents<EspnEvent>(scoreboard, catalogue, LEAGUES);
+}
+
+/** Shared fixture/results discovery. Keep the existing per-league feeds authoritative. */
+async function collectLeagueEvents(dateCompact: string, dateStr: string): Promise<Array<{ league: LeagueSpec; event: EspnEvent }>> {
+  const global = fetchGlobalScoreboard(dateCompact);
+  const baseline: Array<{ league: LeagueSpec; event: EspnEvent }> = [];
+  // Bound concurrent per-league requests rather than starting the entire catalogue at once.
+  for (let i = 0; i < LEAGUES.length; i += 16) {
+    const batch = await Promise.all(LEAGUES.slice(i, i + 16).map(async league => {
+      const { events } = await fetchLeagueScoreboard(league, dateCompact);
+      return Array.isArray(events) ? events.map(event => ({ league, event })) : [];
+    }));
+    baseline.push(...batch.flat());
+  }
+  const supplemental = await global;
+  const seen = new Set<string>();
+  const combined = [];
+  for (const item of [...baseline, ...supplemental]) {
+    const { event } = item;
+    if (!event?.id || !event.date || seen.has(String(event.id))) continue;
+    const kickoff = new Date(event.date);
+    if (!Number.isFinite(kickoff.getTime()) || brusselsDateString(kickoff) !== dateStr) continue;
+    seen.add(String(event.id));
+    combined.push(item);
+  }
+  console.info(`[espn] baseline events=${baseline.length}; discovered events=${supplemental.length}; unique Brussels-date events=${combined.length}`);
+  return combined;
+}
+
 async function fetchMatchSummary(
   leagueCode: string,
   eventId: string
@@ -870,21 +908,7 @@ export async function scrapeEspn(targetDate?: string): Promise<ScrapeResult> {
   const dateCompact = dateStr.replace(/-/g, "");
   const startedAt = new Date();
 
-  // Step 1: fetch all league scoreboards in parallel
-  const scoreboardResults = await Promise.all(
-    LEAGUES.map(async (league) => {
-      const { events } = await fetchLeagueScoreboard(league, dateCompact);
-      return { league, events };
-    })
-  );
-
-  // Step 2: collect all events with their league context
-  const allEvents: { league: LeagueSpec; event: EspnEvent }[] = [];
-  for (const { league, events } of scoreboardResults) {
-    for (const event of events) {
-      allEvents.push({ league, event });
-    }
-  }
+  const allEvents = await collectLeagueEvents(dateCompact, dateStr);
 
   if (allEvents.length === 0) {
     return {
@@ -899,6 +923,8 @@ export async function scrapeEspn(targetDate?: string): Promise<ScrapeResult> {
   // Step 3: fetch summary (odds) for each event in parallel — batched
   // We process in chunks to avoid hammering ESPN with 50+ parallel requests.
   const BATCH_SIZE = 12;
+  const summaryBudget = 120;
+  let summaries = 0;
   const matches: ScrapedMatchData[] = [];
 
   for (let i = 0; i < allEvents.length; i += BATCH_SIZE) {
@@ -909,7 +935,8 @@ export async function scrapeEspn(targetDate?: string): Promise<ScrapeResult> {
         const state = event.competitions?.[0]?.status?.type?.state;
         let oddsEntries: EspnOddsEntry[] = [];
         let h2h: H2HSummary | null = null;
-        if (state === "pre" || state === undefined) {
+        if ((state === "pre" || state === undefined) && summaries < summaryBudget) {
+          summaries++;
           const summary = await fetchMatchSummary(league.code, event.id);
           oddsEntries = summary.odds;
           h2h = summary.h2h;
@@ -962,16 +989,9 @@ export async function fetchEspnResults(
   const dateCompact = targetDate.replace(/-/g, "");
   const results: EspnMatchResult[] = [];
 
-  // Fetch all league scoreboards in parallel
-  const scoreboardResults = await Promise.all(
-    LEAGUES.map(async (league) => {
-      const { events } = await fetchLeagueScoreboard(league, dateCompact);
-      return events.map((event) => ({ league, event }));
-    })
-  );
+  const scoreboardResults = await collectLeagueEvents(dateCompact, targetDate);
 
-  for (const events of scoreboardResults) {
-    for (const { event } of events) {
+  for (const { event } of scoreboardResults) {
       const comp = event.competitions?.[0];
       if (!comp?.competitors || comp.competitors.length < 2) continue;
 
@@ -1091,7 +1111,6 @@ export async function fetchEspnResults(
         htAwayScore: finalHtAwayScore,
         status,
       });
-    }
   }
 
   return results;
