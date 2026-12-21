@@ -3,7 +3,7 @@
  *
  * For one match it gives Gemini the raw match data (form, head-to-head, real
  * bookmaker odds, injuries, weather) plus Gemini's OWN lessons from past
- * mistakes, and lets it check the latest news with Google Search. It does not
+ * mistakes. Live search is disabled; it does not
  * see the engine's picks, so its view stays independent. Gemini returns a short analysis plus its own picks with
  * probabilities, which are priced with the real odds (lib/odds/real-odds).
  *
@@ -125,16 +125,12 @@ ${bookieBlock(m)}`;
 }
 
 const TASK = `Task (for each match):
-1. Search for the latest team news (injuries, suspensions, expected line-ups, motivation).
-2. Look up what these football prediction sites say for the match: FootyStats (footystats.org),
-   Forebet (forebet.com), OLBG (olbg.com tips) and Soccer Stats Hub. For each site you actually find,
-   report its predicted winner ("1", "X" or "2") and its both-teams-to-score call ("yes"/"no", with its %
-   if shown) in "sites". NEVER invent a site's prediction — leave a site out if you can't find it.
-   Weigh each site by its track record given above (if any).
+1. Use supplied match data only. Mark absent injuries, lineups and news as unknown.
+2. Do not look up or attribute predictions to external websites. Return no site votes.
 3. For the most likely outcome in each of these markets:
    1x2 (selection "1", "X" or "2"), double_chance ("1X", "X2" or "12"), dnb ("home" or "away"),
    ou15 / ou25 / ou35 ("over" or "under"), btts ("yes" or "no"):
-   a. Form your OWN probability from the evidence (news, form, head-to-head, injuries, the sites) — "ownProbability".
+   a. Form your OWN probability from the evidence (supplied form, head-to-head, injuries and prices) — "ownProbability".
    b. Compare it with the bookmaker probability (where given) — "bookmakerProbability".
    c. Decide your final "probability". Bookmakers are usually well-informed: stay close to their number
       unless you have a concrete reason to differ, and say that reason in "reason". Differences of more than
@@ -143,7 +139,7 @@ const TASK = `Task (for each match):
    (real value); otherwise null.`;
 
 const ONE_SCHEMA = `{"summary":"2-4 sentences","keyFactors":["...","..."],
- "sites":[{"site":"Forebet","winner":"1","btts":"yes","bttsPercent":61}],
+ "sites":[],
  "picks":[{"market":"1x2","selection":"1","ownProbability":0.58,"bookmakerProbability":0.52,"probability":0.55,"confidence":"medium","reason":"one sentence, incl. why you differ from the bookmaker"}],
  "bestBet":{"market":"double_chance","selection":"1X","reason":"one sentence"} or null,
  "avoid":["markets or picks to avoid and why"],"riskNote":"one sentence"}`;
@@ -189,34 +185,6 @@ type RawOut = {
   sites?: { site?: string; winner?: string; btts?: string; bttsPercent?: number }[];
 };
 
-function siteName(s: string): string | null {
-  const k = s.toLowerCase().replace(/[^a-z]/g, "");
-  if (k.includes("footy")) return "FootyStats";
-  if (k.includes("forebet")) return "Forebet";
-  if (k.includes("olbg")) return "OLBG";
-  if (k.includes("soccerstats") || k.includes("statshub")) return "Soccer Stats Hub";
-  return null;
-}
-
-function sanitizeSites(raw: RawOut["sites"]): SitePick[] {
-  const out: SitePick[] = [];
-  for (const s of raw ?? []) {
-    const site = siteName(String(s.site ?? ""));
-    if (!site || out.some(o => o.site === site)) continue;
-    const w = String(s.winner ?? "").toUpperCase().trim();
-    const b = String(s.btts ?? "").toLowerCase().trim();
-    const pct = Number(s.bttsPercent);
-    const pick: SitePick = {
-      site,
-      winner: w === "1" || w === "X" || w === "2" ? w : null,
-      btts: b.startsWith("y") ? "yes" : b.startsWith("n") ? "no" : null,
-      bttsPercent: pct > 0 && pct <= 100 ? Math.round(pct) : null,
-    };
-    if (pick.winner || pick.btts) out.push(pick);
-  }
-  return out;
-}
-
 function sanitize(raw: RawOut, m: LoadedMatch): Omit<MatchAnalysis, "matchId" | "match" | "kickoffUtc" | "generatedAt" | "model" | "sources"> {
   const picks: AiPick[] = [];
   const seen = new Set<string>();
@@ -257,13 +225,14 @@ function sanitize(raw: RawOut, m: LoadedMatch): Omit<MatchAnalysis, "matchId" | 
     bestBet,
     avoid: (raw.avoid ?? []).map(String).slice(0, 4),
     riskNote: String(raw.riskNote ?? "").slice(0, 300),
-    sites: sanitizeSites(raw.sites),
+    sites: [],
   };
 }
 
 export async function getCachedAnalysis(matchId: string): Promise<MatchAnalysis | null> {
   const row = await db.modelState.findUnique({ where: { key: AI_KEY_PREFIX + matchId } });
-  return row?.notes ? (parse(row.notes) as MatchAnalysis | null) : null;
+  const cached = row?.notes ? (parse(row.notes) as MatchAnalysis | null) : null;
+  return cached ? {...cached,sites:[],sources:[]} : null;
 }
 
 /**
@@ -300,7 +269,7 @@ export async function analyzeMatch(matchId: string, opts?: { generate?: boolean;
     kickoffUtc: m.kickoffUtc.toISOString(),
     generatedAt: new Date().toISOString(),
     model: res.model,
-    sources: res.sources,
+    sources: [],
     ...sanitize(raw, m),
   };
   await saveAnalysis(analysis);
@@ -353,7 +322,7 @@ export async function analyzeBatch(matchIds: string[]): Promise<{ generated: str
       kickoffUtc: m.kickoffUtc.toISOString(),
       generatedAt: new Date().toISOString(),
       model: res.model,
-      sources: res.sources,
+      sources: [],
       ...sanitize(entry, m),
     };
     if (analysis.picks.length === 0) continue;

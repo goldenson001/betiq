@@ -53,7 +53,7 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 export async function trainGeminiModel(): Promise<GeminiModel> {
   const rows = await db.modelState.findMany({ where: { key: { startsWith: AI_KEY_PREFIX } }, select: { notes: true } });
   const analyses: MatchAnalysis[] = [];
-  for (const r of rows) { try { if (r.notes) analyses.push(JSON.parse(r.notes)); } catch { /* skip */ } }
+  for (const r of rows) { try { if (r.notes) analyses.push({...JSON.parse(r.notes),sites:[],sources:[]}); } catch { /* skip */ } }
 
   const matches = await db.match.findMany({
     where: { id: { in: analyses.map(a => a.matchId) }, status: "finished", homeScore: { not: null }, awayScore: { not: null } },
@@ -143,7 +143,7 @@ const g = globalThis as unknown as { __geminiModel?: { model: GeminiModel | null
 /** Current Gemini learning model (cached; retrained when older than 20 h or on request). Never throws. */
 export async function getGeminiModel(opts?: { retrain?: boolean }): Promise<GeminiModel | null> {
   const c = g.__geminiModel;
-  if (!opts?.retrain && c && Date.now() - c.at < 10 * 60 * 1000) return c.model;
+  if (!opts?.retrain && c && Date.now() - c.at < 10 * 60 * 1000) return c.model ? {...c.model,siteStats:[]} : null;
   try {
     let model: GeminiModel | null = null;
     if (!opts?.retrain) {
@@ -159,10 +159,10 @@ export async function getGeminiModel(opts?: { retrain?: boolean }): Promise<Gemi
       });
     }
     g.__geminiModel = { model, at: Date.now() };
-    return model;
+    return model ? {...model,siteStats:[]} : null;
   } catch (err) {
     console.warn("[gemini-learning] unavailable:", err);
-    return c?.model ?? null;
+    return c?.model ? {...c.model,siteStats:[]} : null;
   }
 }
 
@@ -187,16 +187,8 @@ export function siteReliability(model: GeminiModel | null | undefined, site: str
   return (hit + 5) / (n + 10); // 10 pseudo-picks at 50%
 }
 
-function siteLines(model: GeminiModel | null | undefined): string[] {
-  return (model?.siteStats ?? [])
-    .filter(s => s.bttsN + s.winnerN >= 6)
-    .map(s => `- ${s.site}: winner calls right ${s.winnerN ? pct(s.winnerHit / s.winnerN) : "n/a"} (${s.winnerN}), BTTS calls right ${s.bttsN ? pct(s.bttsHit / s.bttsN) : "n/a"} (${s.bttsN})`);
-}
-
 export function lessonsForPrompt(model: GeminiModel | null | undefined): string {
-  const sl = siteLines(model);
-  const siteBlock = sl.length ? `Track record of the prediction sites on this site's matches so far (trust the better ones more):\n${sl.join("\n")}` : "";
-  if (!model || (model.lessons.length === 0 && model.mistakes.length === 0)) return siteBlock;
+  if (!model || (model.lessons.length === 0 && model.mistakes.length === 0)) return "";
   const parts = ["Your own track record on this site (learn from it and correct these biases):"];
   for (const p of model.perMarket.slice(0, 7)) {
     if (p.n >= 5) parts.push(`- ${LABEL[p.market] ?? p.market}: claimed ${pct(p.claimed)} on average, actually won ${pct(p.hit)} (${p.n} picks)`);
@@ -206,6 +198,5 @@ export function lessonsForPrompt(model: GeminiModel | null | undefined): string 
     parts.push("Recent confident picks that lost (understand why before repeating the pattern):");
     for (const m of model.mistakes) parts.push(`- ${m}`);
   }
-  if (siteBlock) parts.push(siteBlock);
   return parts.join("\n");
 }

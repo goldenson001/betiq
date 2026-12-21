@@ -10,7 +10,7 @@ export async function loadAnalyses(ids: string[]): Promise<Map<string, MatchAnal
     select: { key: true, notes: true },
   });
   for (const r of rows) {
-    try { if (r.notes) out.set(r.key.slice(AI_KEY_PREFIX.length), JSON.parse(r.notes)); } catch { /* skip */ }
+    try { if (r.notes) out.set(r.key.slice(AI_KEY_PREFIX.length), {...JSON.parse(r.notes),sites:[],sources:[]}); } catch { /* skip */ }
   }
   return out;
 }

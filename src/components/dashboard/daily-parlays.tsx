@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -72,7 +73,7 @@ type MultiParlay = {
 function runText(run: NonNullable<NonNullable<Resp["gemini"]>["run"]>): string {
   const at = new Date(run.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
   const base = `Last Gemini run ${at}: ${run.done}/${run.total} of the day's matches analysed.`;
-  if (run.stopReason === "quota") return `${base} Stopped because the free Gemini quota for today is used up — it continues automatically after Google's daily reset (08:00 UTC).`;
+  if (run.stopReason === "quota") return `${base} Stopped because the free Gemini quota for today is used up — it can retry on a subsequent scheduled run.`;
   if (run.stopReason === "busy") return `${base} Stopped because Gemini was overloaded — it retries on the next update.`;
   return base;
 }
@@ -102,8 +103,8 @@ function MultiCard({ p, record, ensemble }: { p: MultiParlay; record: { won: num
             <div className="text-lg font-bold tabular-nums">{Math.round(p.winChance * 100)}%</div>
           </div>
           {record.won + record.lost > 0 && (
-            <div title="Results over the last 14 days">
-              <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Last 14 days</div>
+            <div title="Reconstructed results over the last 14 days (not frozen)">
+              <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Replay · 14 days</div>
               <div className="text-sm font-semibold tabular-nums">
                 <span className="text-emerald-500">{record.won}W</span><span className="text-muted-foreground"> / </span><span className="text-rose-500">{record.lost}L</span>
               </div>
@@ -130,7 +131,7 @@ function MultiCard({ p, record, ensemble }: { p: MultiParlay; record: { won: num
                 {" · "}<span className="text-muted-foreground">{Math.round(l.winChance * 100)}%</span>
               </span>
             </div>
-            <div className="text-[10px] text-muted-foreground mt-0.5" title="Prediction sites found by Gemini (✓ agree, ✗ disagree), weighted by their track record">{l.support}</div>
+            <div className="text-[10px] text-muted-foreground mt-0.5" title="External prediction site evidence is not verified">{l.support}</div>
             <ModelMarks leg={l} ensemble={ensemble}/>
           </div>
         ))}
@@ -182,7 +183,7 @@ function ParlayGrid({ parlays, record, ai = false, ensemble }: { parlays: Parlay
                 <div className="flex items-center gap-1">
                   {p.id.endsWith("-acca") && (
                     <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                          title="Lost money in the 5-season backtest — small stakes only">Fun</span>
+                          title="Multiple legs increase uncertainty">Multiple legs</span>
                   )}
                   <StatusPill status={p.status} />
                 </div>
@@ -198,8 +199,8 @@ function ParlayGrid({ parlays, record, ai = false, ensemble }: { parlays: Parlay
                   <div className="text-lg font-bold tabular-nums">{Math.round(p.winChance * 100)}%</div>
                 </div>
                 {rec && (rec.won + rec.lost) > 0 && (
-                  <div title="Results of this parlay over the last 14 days">
-                    <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Last 14 days</div>
+                  <div title="Reconstructed results of this parlay over the last 14 days (not frozen)">
+                    <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Replay · 14 days</div>
                     <div className="text-sm font-semibold tabular-nums">
                       <span className="text-emerald-500">{rec.won}W</span>
                       <span className="text-muted-foreground"> / </span>
@@ -265,6 +266,9 @@ function ParlayGrid({ parlays, record, ai = false, ensemble }: { parlays: Parlay
 }
 
 export function DailyParlays({ date }: { date: string }) {
+  const [modelFilter,setModelFilter]=useState("all");
+  const [categoryFilter,setCategoryFilter]=useState("all");
+  const [showEmpty,setShowEmpty]=useState(true);
   const q = useQuery<Resp>({
     queryKey: ["daily-parlays", date],
     queryFn: async () => {
@@ -293,18 +297,15 @@ export function DailyParlays({ date }: { date: string }) {
   }
 
   const { parlays, note, record, gemini, ensemble } = q.data;
+  const groups=ensemble?.groups??[];
+  const categories=[...new Set(groups.map(g=>g.category))];
+  const filtered=groups.filter(g=>(modelFilter==="all"||g.model===modelFilter)&&(categoryFilter==="all"||g.category===categoryFilter)&&(showEmpty||g.legs.length>0));
   return (
     <div className="space-y-3">
       <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground flex gap-2">
         <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
         <div>
-          Set up from a <b>5-season backtest</b> (36,000 matches, 19 leagues). Every pick is <b>cross-checked</b>
-          (head-to-head must back it; otherwise team strength and the latest news must), uses only the
-          <b>best price across 10+ bookmakers</b>, and its win chance is the bookmaker&apos;s own probability, which
-          predicted results better than our model. <b>Banker Double</b>: the 2 most likely winners — the best
-          performer in the backtest (69% won). <b>Value Treble</b>: 3 best-value picks at 1.45–2.40.
-          <b>Odds-5 Parlay</b>: for fun with small stakes — it lost money in the backtest. Checks are shown under each
-          pick (✓ supports, ✗ against). Not guaranteed winners.
+          Legacy engine combinations use recorded form, head-to-head and available AI opinions. The AI does not have live news access. Win-chance estimates are not guarantees; previous-day legacy records are reconstructed, not frozen pre-match selections.
           {note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{note}</span> : null}
         </div>
       </div>
@@ -320,7 +321,7 @@ export function DailyParlays({ date }: { date: string }) {
       {ensemble && <section className="space-y-2 border rounded-lg p-3">
         <h3 className="text-sm font-semibold">Multi-model parlays</h3>
         <p className="text-xs text-muted-foreground">Upcoming matches only; actual recorded odds, one match per combination. Model votes are not calibrated probabilities. Consensus requires the engine and every configured AI model (at least two AI models). No weak filler or estimated price.</p>
-        {ensemble.models.length===0 ? <p className="text-xs text-muted-foreground">No optional AI models configured.</p> : <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{ensemble.groups.map(g=><div key={g.id} className="rounded border p-2 text-xs space-y-2"><h4 className="font-semibold">{g.name}</h4>{g.model!=="consensus"&&<p className="text-muted-foreground">{Object.values(ensemble.byMatch).filter(m=>m[g.model]).length} reviews stored</p>}{g.legs.length ? <><div>Product of observed prices: {g.combinedOdds?.toFixed(2)}</div>{g.legs.map(l=><div key={l.matchId} className="rounded border p-2"><strong>{l.match}</strong><div>{l.market} · {l.selection} · {l.odds.toFixed(2)} ({l.book??"provider"})</div><ModelMarks leg={l} ensemble={ensemble}/></div>)}</> : <p className="text-muted-foreground">Not enough eligible reviewed matches. {g.unpriced>0?g.unpriced+" model selections have no observed price.":""}</p>}</div>)}</div>}
+        {ensemble.models.length===0 ? <p className="text-xs text-muted-foreground">No optional AI models configured.</p> : <><div className="flex flex-wrap gap-3 items-center text-xs"><label>Model <select className="ml-1 border rounded bg-background p-1" value={modelFilter} onChange={e=>setModelFilter(e.target.value)}><option value="all">All models</option>{[...ensemble.models,"consensus"].map(m=><option key={m} value={m}>{m}</option>)}</select></label><label>Market group <select className="ml-1 border rounded bg-background p-1" value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)}><option value="all">All markets</option>{categories.map(c=><option key={c} value={c}>{c}</option>)}</select></label><label className="flex gap-1 items-center"><input type="checkbox" checked={showEmpty} onChange={e=>setShowEmpty(e.target.checked)}/>Include unavailable groups</label><span className="text-muted-foreground">{filtered.filter(g=>g.legs.length>0).length}/{filtered.length} groups available</span></div>{filtered.length===0&&<p className="text-xs text-muted-foreground">No groups match these filters.</p>}<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{filtered.map(g=><div key={g.id} className="rounded border p-2 text-xs space-y-2"><h4 className="font-semibold">{g.name}</h4>{g.model!=="consensus"&&<p className="text-muted-foreground">{Object.values(ensemble.byMatch).filter(m=>m[g.model]).length} reviews stored</p>}{g.legs.length ? <><div>Product of observed prices: {g.combinedOdds?.toFixed(2)}</div>{g.legs.map(l=><div key={l.matchId} className="rounded border p-2"><strong>{l.match}</strong><div>{l.market} · {l.selection} · {l.odds.toFixed(2)} ({l.book??"provider"})</div><ModelMarks leg={l} ensemble={ensemble}/></div>)}</> : <p className="text-muted-foreground">Not enough eligible reviewed matches. {g.unpriced>0?g.unpriced+" model selections have no observed price.":""}</p>}</div>)}</div></>}
         {ensemble.performance?.length ? <div className="space-y-2 border-t pt-2"><h4 className="text-xs font-semibold">Model results · previous 14 days</h4><p className="text-xs text-muted-foreground">Only stored pre-match votes and processed finished results; void and ungraded excluded from accuracy. Not a simulated backtest.</p>{ensemble.performance.map(r=><details key={r.model} className="rounded border p-2 text-xs"><summary className="cursor-pointer">{r.model}: {r.accuracy===null?"No graded picks":(r.accuracy*100).toFixed(1)+"%"} · {r.won}W {r.lost}L · {r.void} void · {r.ungraded} ungraded</summary>{Object.entries(r.markets).map(([m,c])=><div key={m}>{m}: {c.won}W {c.lost}L · {c.void} void · {c.ungraded} ungraded</div>)}</details>)}</div>:null}
         <div className="space-y-1 border-t pt-2 text-xs"><h4 className="font-semibold">Frozen parlay results · previous 14 days</h4>{ensemble.frozenRecord?.length?ensemble.frozenRecord.map(r=><div key={r.name}>{r.name}: {r.won}W {r.lost}L · {r.void} void · {r.ungraded} ungraded</div>):<p className="text-muted-foreground">No frozen historical combinations recorded yet.</p>}</div>
       </section>}
@@ -360,9 +361,7 @@ export function DailyParlays({ date }: { date: string }) {
           {gemini.multi && (
             <div className="space-y-2 pt-2">
               <div className="text-xs text-muted-foreground">
-                <b>BTTS + Win multi</b>: Gemini checks FootyStats, Forebet, OLBG and Soccer Stats Hub for every match, grades each
-                site on real results, and builds one 4–6 leg multi from picks that both Gemini and the most reliable sites back.
-                More legs = lower chance of winning; small stakes only.
+                <b>Legacy BTTS + Win multi</b>: unavailable without independently verified site votes. Use the explicitly priced multi-model market groups above for comparison.
               </div>
               {gemini.multi.parlay ? (
                 <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">

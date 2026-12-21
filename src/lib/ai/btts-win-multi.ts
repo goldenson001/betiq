@@ -75,7 +75,8 @@ export function buildBttsWinMulti(
   for (const m of matches) {
     const a = analyses.get(m.id);
     if (!a) continue;
-    const sites = a.sites ?? [];
+    // No verified external source feed under the free-tier policy.
+    const sites: NonNullable<MatchAnalysis["sites"]> = [];
     const base = { matchId: m.id, match: `${m.homeTeam} v ${m.awayTeam}`, league: m.league?.name ?? "", kickoff: m.kickoffBrussels };
     const scoreLine = m.homeScore !== null && m.awayScore !== null ? `${m.homeScore}-${m.awayScore}` : null;
     const options: MultiLeg[] = [];
@@ -127,7 +128,7 @@ export function buildBttsWinMulti(
 
   const ranked = legs.sort((x, y) => y.score - x.score);
   if (ranked.length < 4) {
-    return { parlay: null, candidates: ranked.length, note: `Only ${ranked.length} BTTS/win picks are backed by both Gemini and the prediction sites today — a 4–6 leg multi needs at least 4.` };
+    return { parlay: null, candidates: ranked.length, note: "Verified external prediction-site votes are unavailable. This legacy combination is disabled; use the observed-price multi-model groups." };
   }
   const cut = ranked[3].score - 0.02;
   const chosen = ranked.slice(0, 6).filter((l, i) => i < 4 || l.score >= cut);

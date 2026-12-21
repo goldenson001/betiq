@@ -128,6 +128,6 @@ export function crossCheck(leg: { market: string; selection: string }, m: MatchI
       : `${mark(h2h)} H2H ${t.H}W-${t.D}D-${t.A}L`);
   } else parts.push(`· H2H ${t ? `only ${t.n}` : "none"}`);
   if (st.s !== "none") parts.push(`${mark(st.s)} ${st.text}`);
-  if (nw !== "none") parts.push(`${mark(nw)} news${nw === "supports" ? " backs it" : nw === "against" ? " against" : ""}`);
+  if (nw !== "none") parts.push(`${mark(nw)} AI opinion${nw === "supports" ? " backs it" : nw === "against" ? " against" : ""}`);
   return { ok, h2h, strength: st.s, news: nw, summary: parts.join(" · ") };
 }
