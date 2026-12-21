@@ -18,6 +18,7 @@ import {
 } from "recharts";
 import { TrendingUp, TrendingDown, Target, Trophy, Activity } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ArchiveBenchmarkPanel } from "./archive-benchmark-panel";
 import { LearningPanel } from "./learning-panel";
 import { GeminiRecord } from "./gemini-record";
 import { marketLabel } from "@/lib/dashboard/format";
@@ -222,6 +223,7 @@ export function PerformanceDashboard({
 
   return (
     <div className="space-y-5">
+      <ArchiveBenchmarkPanel />
       {/* Top stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <StatCard

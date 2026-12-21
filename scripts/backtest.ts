@@ -57,6 +57,7 @@ async function main() {
   console.error("\n" + "=".repeat(70));
   console.error(`BACKTEST REPORT: ${startDate} → ${endDate}  (${elapsed}s)`);
   console.error("=".repeat(70));
+  console.error("Method: diagnostic replay; NOT point-in-time. ROI and CLV unavailable.");
   console.error(`Days analyzed:        ${result.daysAnalyzed}`);
   console.error(`Total matches:        ${result.totalMatches}`);
   console.error(`Total predictions:    ${result.totalPredictions}`);
@@ -64,8 +65,8 @@ async function main() {
   console.error(`Total correct:        ${result.totalCorrect}`);
   console.error(`Aggregate win rate:   ${(result.aggregateWinRate * 100).toFixed(2)}%`);
   console.error(`Aggregate Brier:      ${result.aggregateBrier.toFixed(4)} (lower=better)`);
-  console.error(`Aggregate flat ROI:   ${(result.aggregateFlatRoi * 100).toFixed(2)}%`);
-  console.error(`Aggregate Kelly ROI:  ${(result.aggregateKellyRoi * 100).toFixed(2)}%`);
+  console.error(`Aggregate flat ROI:   ${result.aggregateFlatRoi === null ? "n/a" : (result.aggregateFlatRoi * 100).toFixed(2)}%`);
+  console.error(`Aggregate Kelly ROI:  ${result.aggregateKellyRoi === null ? "n/a" : (result.aggregateKellyRoi * 100).toFixed(2)}%`);
   console.error(`Aggregate CLV:        ${result.aggregateClv !== null ? (result.aggregateClv * 100).toFixed(2) + "%" : "n/a"}`);
 
   console.error("\n--- Best Markets (min 3 predictions) ---");
