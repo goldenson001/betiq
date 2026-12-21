@@ -13,6 +13,7 @@
 
 import { db } from "@/lib/db";
 import { gradeVote, type Grade } from "../ai/ensemble-performance";
+import { confirmedResultIndex,resultForFixture } from "./result-identity";
 import { verifiedPredictionGrade, verifiedRawForecast, verifiedParlayGrade } from "./result-validation";
 import { fitPlatt, fitIsotonic, brierScore, type PlattParams, type IsotonicFit } from "./calibration";
 import { kelly as kellyStake } from "./kelly";
@@ -238,7 +239,7 @@ export async function processResultsForDate(dateStr: string): Promise<{
   // Fetch real results from ESPN for this date
   const { fetchEspnResults } = await import("@/lib/scrapers/espn");
   const espnResults = await fetchEspnResults(dateStr);
-  const byExternalId = new Map(espnResults.map((r) => [r.externalId, r]));
+  const byExternalId = confirmedResultIndex(espnResults);
 
   const matches = await db.match.findMany({
     where: {
@@ -289,8 +290,7 @@ export async function processResultsForDate(dateStr: string): Promise<{
 
   for (const match of matches) {
     // Look up the real ESPN result for this match
-    const candidate = byExternalId.get(match.externalId);
-    const espn = candidate?.homeTeam===match.homeTeam&&candidate.awayTeam===match.awayTeam?candidate:undefined;
+    const espn = resultForFixture(byExternalId,match,now);
     if(+match.kickoffUtc>=+now)continue;
     let result: MatchResult;
 
@@ -336,8 +336,7 @@ export async function processResultsForDate(dateStr: string): Promise<{
       // mark the match as processed — there is no real result to evaluate
       // against, so we shouldn't keep retrying it forever. Predictions on
       // this match will never be marked `evaluated=true`, which is correct:
-      // the parlay settlement logic treats postponed/cancelled legs as
-      // `won=false` (per /api/scores/live parlay status logic).
+      // without a regulation-time result the related selections remain ungraded.
       if (match.status !== espn.status || !match.resultProcessed) {
         await db.match.update({
           where: { id: match.id },

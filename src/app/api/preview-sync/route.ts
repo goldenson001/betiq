@@ -11,6 +11,8 @@ import { candidateToken, tokenMatches, previewSyncAllowed, PREVIEW_CRON_HASH, PR
 
 import { coverageStatus, sourceCoverage, reportKey, readReport, reportForDisplay, canFreezeCoverage, validCalendarDate, shiftCalendarDate, type SyncReport } from "@/lib/sync-coverage";
 
+import {chooseSettlementDates,settlementKey,readSettlement,LOOKBACK_DAYS,ELAPSED_GRACE_MS,type SettlementReport} from "@/lib/learning/settlement-policy";
+
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 const unavailable = () => NextResponse.json({ok:false,error:"Not found"},{status:404});
@@ -21,13 +23,15 @@ export async function GET(req: NextRequest) {
   const date=req.nextUrl.searchParams.get('date')??brusselsDateString();
   if(!validCalendarDate(date))return NextResponse.json({ok:false,error:'Invalid date'},{status:400});
   try {
-    const [config,last,claim,report] = await Promise.all([
+    const [config,last,claim,report,settled,overdue] = await Promise.all([
       db.modelState.findUnique({where:{key:PREVIEW_CRON_STATE}}),
       db.modelState.findUnique({where:{key:PREVIEW_CRON_LAST}}),
       db.modelState.findUnique({where:{key:"previewCron:day:"+brusselsDateString()}}),
-      db.modelState.findUnique({where:{key:reportKey(date)}})
+      db.modelState.findUnique({where:{key:reportKey(date)}}),
+      db.modelState.findUnique({where:{key:settlementKey(date)}}),
+      db.match.count({where:{matchDate:date,resultProcessed:false,kickoffUtc:{lte:new Date(Date.now()-ELAPSED_GRACE_MS)}}})
     ]);
-    return NextResponse.json({ok:true,configured:config?.notes==="scheduled",scheduleUtc:PREVIEW_CRON_EXPRESSION,todayStatus:claim?.notes??"not-started",lastRun:last?.notes?JSON.parse(last.notes):null,date,coverage:reportForDisplay(readReport(report?.notes,date))},{headers:{"Cache-Control":"no-store"}});
+    return NextResponse.json({ok:true,configured:config?.notes==="scheduled",scheduleUtc:PREVIEW_CRON_EXPRESSION,todayStatus:claim?.notes??"not-started",lastRun:last?.notes?JSON.parse(last.notes):null,date,coverage:reportForDisplay(readReport(report?.notes,date)),settlement:{overdue,lastAttempt:readSettlement(settled?.notes,date)}},{headers:{"Cache-Control":"no-store"}});
   } catch {
     return NextResponse.json({ok:false,error:"Preview status unavailable"},{status:503});
   }
@@ -63,17 +67,40 @@ export async function POST(req: NextRequest) {
       if(updated.count!==1)return NextResponse.json({ok:true,status:"already-claimed",date});
       attempt=2;claimed=true;
     }
-    // Settle recent fixtures only; bound both provider requests and DB growth.
+    // Retry a bounded recent backlog; a failed result fetch must not block new fixture ingestion.
     stage="result-settlement";
-    const settlement=[];
-    for (const days of [2,1]) {
-      const prior=shiftCalendarDate(date,-days);
-      if(await db.match.count({where:{matchDate:prior,resultProcessed:false}})>0) settlement.push({date:prior,...await processResultsForDate(prior)});
+    const settlement: SettlementReport[]=[];
+    const cutoff=new Date(Date.now()-ELAPSED_GRACE_MS);
+    const backlog=await db.match.groupBy({by:["matchDate"],where:{matchDate:{gte:shiftCalendarDate(date,-LOOKBACK_DAYS),lte:date},
+      resultProcessed:false,kickoffUtc:{lte:cutoff}},_count:{_all:true}});
+    const recent=await db.modelState.findMany({where:{key:{in:backlog.map(r=>settlementKey(r.matchDate))}},select:{key:true,value:true}});
+    const attempts=new Map(recent.map(r=>[r.key,r.value]));
+    const targets=chooseSettlementDates(backlog.map(r=>({date:r.matchDate,overdue:r._count._all,lastAttempt:attempts.get(settlementKey(r.matchDate))??null})),date);
+    let settlementRetry=false;
+    for(const prior of targets){
+      const key=settlementKey(prior);
+      const overdueBefore=backlog.find(r=>r.matchDate===prior)?._count._all??0;
+      const save=async(r:SettlementReport)=>{
+        const data={value:Date.parse(r.at),notes:JSON.stringify(r)};
+        await db.modelState.upsert({where:{key},create:{key,...data},update:data});
+      };
+      let result:SettlementReport={date:prior,at:new Date().toISOString(),status:"running",overdue:overdueBefore,processed:0,predictionsEvaluated:0};
+      await save(result);
+      try{
+        const processed=await processResultsForDate(prior);
+        const overdue=await db.match.count({where:{matchDate:prior,resultProcessed:false,kickoffUtc:{lte:cutoff}}});
+        result={date:prior,at:new Date().toISOString(),status:overdue?"pending":"complete",overdue,processed:processed.matchesProcessed,predictionsEvaluated:processed.predictionsEvaluated};
+      }catch{
+        result={...result,at:new Date().toISOString(),status:"failed"};
+      }
+      if(result.status!=="complete")settlementRetry=true;
+      await save(result);
+      settlement.push(result);
     }
     stage="model-training";
     await getOutcomeModel({retrain:true});
     const details=[];
-    let needsRetry=false;
+    let needsRetry=settlementRetry;
     for (const day of [date,shiftCalendarDate(date,1)]) {
       stage="fixture-ingestion";
       await saveReport({date:day,at:new Date().toISOString(),stage,status:"running",sources:[]});

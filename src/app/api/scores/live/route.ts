@@ -25,6 +25,7 @@ import { validDate } from "@/lib/admin/job-policy";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
 import { fetchEspnResults, type EspnMatchResult } from "@/lib/scrapers/espn";
+import {confirmedResultIndex,resultForFixture} from "@/lib/learning/result-identity";
 import { gradeVote } from "@/lib/ai/ensemble-performance";
 
 export const dynamic = "force-dynamic";
@@ -118,12 +119,12 @@ async function run(req: NextRequest) {
   if (refresh) try {
     espnResults = await fetchEspnResults(date);
     espnPolled = true;
-  } catch (err) {
+  } catch {
     // Don't fail the whole request — fall back to whatever the DB already has.
-    espnError = err instanceof Error ? err.message : String(err);
+    espnError = "Score provider unavailable";
   }
 
-  const byExternalId = new Map(espnResults.map((r) => [r.externalId, r]));
+  const byExternalId = confirmedResultIndex(espnResults);
 
   // ── Step 2: Update match rows in DB with fresh scores ──────────────────
   // Only update matches that ESPN returned a result for. This way, if ESPN
@@ -135,8 +136,8 @@ async function run(req: NextRequest) {
   });
 
   for (const m of matches) {
-    const espn = byExternalId.get(m.externalId);
-    if (!espn || m.resultProcessed || espn.homeTeam!==m.homeTeam || espn.awayTeam!==m.awayTeam) continue;
+    const espn = resultForFixture(byExternalId,m);
+    if (!espn || m.resultProcessed) continue;
     // ── Status regression safety ──────────────────────────────────────────
     // Allow ESPN to "correct" a previously-wrong status. Specifically:
     //   - DB has "finished" but ESPN now says "live"  → revert to live
@@ -170,8 +171,8 @@ async function run(req: NextRequest) {
     // finished.
     const shouldWriteScores = effectiveStatus === "live" || effectiveStatus === "finished";
 
-    await db.match.update({
-      where: { id: m.id },
+    await db.match.updateMany({
+      where: { id: m.id, resultProcessed:false },
       data: {
         homeScore: shouldWriteScores ? espn.homeScore : null,
         awayScore: shouldWriteScores ? espn.awayScore : null,

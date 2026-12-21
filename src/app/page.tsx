@@ -41,6 +41,7 @@ import { PickListSkeleton, PickTabEmpty } from "@/components/dashboard/pick-list
 import { WonParlaysHistory } from "@/components/dashboard/won-parlays-history";
 import { ParlayHistorySummary } from "@/components/dashboard/parlay-history-summary";
 import { DailyParlays } from "@/components/dashboard/daily-parlays";
+import type { SettlementReport } from "@/lib/learning/settlement-policy";
 import type { SyncReport } from "@/lib/sync-coverage";
 import { PickGuide } from "@/components/dashboard/pick-guide";
 import { BetRecords } from "@/components/dashboard/bet-records";
@@ -390,7 +391,7 @@ export default function Home() {
     staleTime: 60_000,
   });
 
-  const coverageQuery=useQuery<{configured:boolean;todayStatus:string;coverage:SyncReport|null}>({
+  const coverageQuery=useQuery<{configured:boolean;todayStatus:string;coverage:SyncReport|null;settlement?:{overdue:number;lastAttempt:SettlementReport|null}}>({
     queryKey:["preview-coverage",date],
     queryFn:async()=>{
       const r=await fetch("/api/preview-sync?date="+encodeURIComponent(date),{cache:"no-store"});
@@ -707,6 +708,10 @@ export default function Home() {
           </div>
           {coverage && coverage.sources.length>0 && <div className="flex flex-wrap gap-2 text-muted-foreground">
             {coverage.sources.map(s=><span key={s.source}>{s.source}: {s.status==="failed"?"unavailable":s.fixtures+" fixture records"}</span>)}
+          </div>}
+          {coverageQuery.data?.settlement && <div className="text-muted-foreground">
+            Result checks: {coverageQuery.data.settlement.overdue} fixture records awaiting settlement (kickoff at least 3 hours ago).
+            {coverageQuery.data.settlement.lastAttempt && <span> Last attempt: {coverageQuery.data.settlement.lastAttempt.status} · {new Date(coverageQuery.data.settlement.lastAttempt.at).toLocaleString("en-GB",{timeZone:"Europe/Brussels"})} (Brussels).</span>}
           </div>}
           <div className="text-muted-foreground">Stored fixtures and predictions are shown below. Source coverage and bookmaker odds vary by match; no guarantee of all leagues.</div>
         </div>

@@ -3,7 +3,7 @@ import {forecastAllowed} from "../scrapers/free-data-policy";
 
 /** Provider-side clock and DB insertion must both precede the fixture. */
 export function verifiedRawForecast(row:{createdAt:Date;payloadJson:string;source:{name:string}},kickoff:Date,now:Date){
- if(!Number.isFinite(+row.createdAt)||+row.createdAt>=+kickoff||+row.createdAt>+now)return false;
+ if(!Number.isFinite(+kickoff)||!Number.isFinite(+now)||!Number.isFinite(+row.createdAt)||+row.createdAt>=+kickoff||+row.createdAt>+now)return false;
  try{
   const p=JSON.parse(row.payloadJson),raw=p?.raw;
   const capture=new Date(raw?.capturedAt??"");
@@ -11,7 +11,7 @@ export function verifiedRawForecast(row:{createdAt:Date;payloadJson:string;sourc
  }catch{return false;}
 }
 export function verifiedPredictionGrade(p:{market:string;selection:string;createdAt:Date;coverage?:string|null},m:ResultMatch&{kickoffUtc:Date},now:Date):Grade{
- if(!Number.isFinite(+p.createdAt)||+p.createdAt>=+m.kickoffUtc||+p.createdAt>+now||p.coverage==="stub")return "ungraded";
+ if(!Number.isFinite(+m.kickoffUtc)||!Number.isFinite(+now)||!Number.isFinite(+p.createdAt)||+p.createdAt>=+m.kickoffUtc||+p.createdAt>+now||p.coverage==="stub")return "ungraded";
  return gradeVote(p,m);
 }
 /** Legacy bool-only parlay records cannot distinguish void payouts correctly.

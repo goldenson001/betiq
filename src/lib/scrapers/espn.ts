@@ -956,6 +956,7 @@ export const ESPN_LEAGUE_COUNT = LEAGUES.length;
 
 export interface EspnMatchResult {
   externalId: string;
+  kickoffUtc: string;
   homeTeam: string;
   awayTeam: string;
   homeScore: number | null;
@@ -986,18 +987,18 @@ export async function fetchEspnResults(
       const comp = event.competitions?.[0];
       if (!comp?.competitors || comp.competitors.length < 2) continue;
 
-      const homeC =
-        comp.competitors.find((c) => c.homeAway === "home") ?? comp.competitors[0];
-      const awayC =
-        comp.competitors.find((c) => c.homeAway === "away") ?? comp.competitors[1];
+      const homes=comp.competitors.filter(c=>c.homeAway==='home'),aways=comp.competitors.filter(c=>c.homeAway==='away');
+      if(homes.length!==1||aways.length!==1||comp.competitors.length!==2)continue;
+      const homeC=homes[0],awayC=aways[0];
 
       const homeTeam = normalizeTeam(homeC?.team?.displayName ?? "");
       const awayTeam = normalizeTeam(awayC?.team?.displayName ?? "");
-      if (!homeTeam || !awayTeam) continue;
+      const kickoff=new Date(event.date);
+      if (!homeTeam || !awayTeam || homeTeam===awayTeam || !Number.isFinite(+kickoff)) continue;
 
       const score = parseFootballScore(comp.status?.type ?? event.status?.type, homeC?.score, awayC?.score,
         (homeC as {linescores?:unknown}).linescores,(awayC as {linescores?:unknown}).linescores);
-      results.push({externalId:makeExternalId(targetDate,homeTeam,awayTeam),homeTeam,awayTeam,...score});
+      results.push({externalId:makeExternalId(targetDate,homeTeam,awayTeam),kickoffUtc:kickoff.toISOString(),homeTeam,awayTeam,...score});
   }
 
   return results;
