@@ -8,7 +8,6 @@ export function MatchResearch({id,home,away,date}:{id:string;home:string;away:st
   const [failed,setFailed] = useState(false);
   useEffect(()=>{
     const controller = new AbortController();
-    setHistory(null);setFailed(false);
     fetch("/api/matches/research?matchId="+encodeURIComponent(id),{signal:controller.signal})
       .then(r=>{if(!r.ok)throw Error("Research unavailable");return r.json();})
       .then(data=>{if(!controller.signal.aborted)setHistory(data);})
