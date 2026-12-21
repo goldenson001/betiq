@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { windrawwinLinks } from "@/lib/dashboard/windrawwin-links";
 import type { summarizeHistory } from "@/lib/prediction/match-history";
 import type { loadOpenFootballHistory } from "@/lib/scrapers/openfootball-history";
-type History = ReturnType<typeof summarizeHistory> & {source:string;archive?:Awaited<ReturnType<typeof loadOpenFootballHistory>>};
+import type {VotesByModel} from "@/lib/ai/ensemble";
+type History = ReturnType<typeof summarizeHistory> & {source:string;ensemble?:{models:string[];reviews:VotesByModel};archive?:Awaited<ReturnType<typeof loadOpenFootballHistory>>};
 export function MatchResearch({id,home,away,date}:{id:string;home:string;away:string;date:string}) {
   const [history,setHistory] = useState<History|null>(null);
   const [failed,setFailed] = useState(false);
@@ -31,6 +32,7 @@ export function MatchResearch({id,home,away,date}:{id:string;home:string;away:st
       </div>
       {history.meetings.length>0 && <div className="space-y-1"><h4 className="text-xs font-medium">Previous meetings in BetIQ</h4>{history.meetings.map(m=><div key={m.date+m.homeTeam+m.awayTeam} className="grid grid-cols-[auto_1fr_auto_1fr] gap-2 text-xs items-center"><span className="text-muted-foreground">{m.date.slice(0,10)}</span><span className="text-right">{m.homeTeam}</span><strong>{m.homeScore}–{m.awayScore}</strong><span>{m.awayTeam}</span></div>)}</div>}
     </> : <div className="text-xs text-muted-foreground">{failed?"Stored history unavailable":"Loading stored history…"}</div>}
+    {history?.ensemble && <div className="border-t pt-3 space-y-2"><h4 className="text-xs font-semibold">AI model selections</h4><p className="text-xs text-muted-foreground">Independent model choices; missing votes are not agreement. Statistical predictions remain unchanged.</p>{history.ensemble.models.length ? history.ensemble.models.map(model=><div key={model} className="rounded border p-2 text-xs"><strong>{model}</strong><div>{history.ensemble?.reviews[model]?.picks.map(p=>p.market+": "+p.selection).join(" · ")||"No recorded selections"}</div></div>):<p className="text-xs text-muted-foreground">No optional AI models configured.</p>}</div>}
     {history?.archive && <div className="border-t pt-3 space-y-2">
       <h4 className="text-xs font-semibold">OpenFootball · historical results</h4>
       <p className="text-xs text-muted-foreground">Separate archive sample, same competition before match day. Not used to change predictions. Corners and cards are not provided by this archive.</p>

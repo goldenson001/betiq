@@ -37,7 +37,10 @@ type Parlay = {
   winChance: number;
   status: "won" | "lost" | "pending";
 };
+type ModelVotes = Record<string, Record<string,{picks:{market:string;selection:string}[]}>>;
+type Ensemble = {models:string[];byMatch:ModelVotes;groups:{id:string;name:string;combinedOdds:number|null;legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;votes:Record<string,string>}[]}[]};
 type Resp = {
+  ensemble?:Ensemble;
   ok: boolean;
   error?: string;
   parlays: Parlay[];
@@ -57,7 +60,7 @@ type Resp = {
   };
 };
 type MultiLeg = {
-  matchId: string; match: string; league: string; kickoff: string; market: string; label: string;
+  matchId: string; match: string; league: string; kickoff: string; market: string; selection:string; label: string;
   odds: number; estimated: boolean; winChance: number; support: string;
   result: "won" | "lost" | "pending"; scoreLine: string | null;
 };
@@ -74,7 +77,7 @@ function runText(run: NonNullable<NonNullable<Resp["gemini"]>["run"]>): string {
   return base;
 }
 
-function MultiCard({ p, record }: { p: MultiParlay; record: { won: number; lost: number; pending: number } }) {
+function MultiCard({ p, record, ensemble }: { p: MultiParlay; record: { won: number; lost: number; pending: number };ensemble?:Ensemble }) {
   return (
     <Card className={cn(p.status === "won" && "border-emerald-500/60", p.status === "lost" && "border-rose-500/40")}>
       <CardHeader className="pb-2">
@@ -128,6 +131,7 @@ function MultiCard({ p, record }: { p: MultiParlay; record: { won: number; lost:
               </span>
             </div>
             <div className="text-[10px] text-muted-foreground mt-0.5" title="Prediction sites found by Gemini (✓ agree, ✗ disagree), weighted by their track record">{l.support}</div>
+            <ModelMarks leg={l} ensemble={ensemble}/>
           </div>
         ))}
       </CardContent>
@@ -156,7 +160,11 @@ function StatusPill({ status }: { status: "won" | "lost" | "pending" }) {
   );
 }
 
-function ParlayGrid({ parlays, record, ai = false }: { parlays: Parlay[]; record: Rec; ai?: boolean }) {
+function ModelMarks({leg,ensemble}:{leg:{matchId:string;market:string;selection:string};ensemble?:Ensemble}) {
+  if(!ensemble?.models.length)return null;
+  return <div className="text-[10px] text-muted-foreground mt-1 flex flex-wrap gap-1">{ensemble.models.map(model=>{const pick=ensemble.byMatch[leg.matchId]?.[model]?.picks.find(p=>p.market===leg.market);return <span key={model} className="rounded border px-1">{model}: {pick?(pick.selection===leg.selection?"agrees":"disagrees"):"no vote"}</span>;})}</div>;
+}
+function ParlayGrid({ parlays, record, ai = false, ensemble }: { parlays: Parlay[]; record: Rec; ai?: boolean;ensemble?:Ensemble }) {
   return (
     <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
       {parlays.map((p) => {
@@ -240,6 +248,7 @@ function ParlayGrid({ parlays, record, ai = false }: { parlays: Parlay[]; record
                           : <>{Math.round(l.winChance * 100)}%{l.learned ? " AI" : ""}</>}</span>
                     </span>
                   </div>
+                  <ModelMarks leg={l} ensemble={ensemble}/>
                   {l.check?.summary && (
                     <div className="text-[10px] text-muted-foreground mt-0.5" title="Cross-check: ✓ supports · ✗ against · · no clear signal">
                       {l.check.summary}
@@ -283,7 +292,7 @@ export function DailyParlays({ date }: { date: string }) {
     );
   }
 
-  const { parlays, note, record, gemini } = q.data;
+  const { parlays, note, record, gemini, ensemble } = q.data;
   return (
     <div className="space-y-3">
       <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground flex gap-2">
@@ -305,9 +314,14 @@ export function DailyParlays({ date }: { date: string }) {
           {note ?? "No parlays for this date."}
         </CardContent></Card>
       ) : (
-        <ParlayGrid parlays={parlays} record={record} />
+        <ParlayGrid parlays={parlays} record={record} ensemble={ensemble} />
       )}
 
+      {ensemble && <section className="space-y-2 border rounded-lg p-3">
+        <h3 className="text-sm font-semibold">Multi-model parlays</h3>
+        <p className="text-xs text-muted-foreground">Upcoming matches only; actual recorded odds, one match per combination. Model votes are not calibrated probabilities. Consensus requires the engine and every configured AI model (at least two AI models). No weak filler or estimated price.</p>
+        {ensemble.models.length===0 ? <p className="text-xs text-muted-foreground">No optional AI models configured.</p> : <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{ensemble.groups.map(g=><div key={g.id} className="rounded border p-2 text-xs space-y-2"><h4 className="font-semibold">{g.name}</h4>{g.id!=="consensus"&&<p className="text-muted-foreground">{Object.values(ensemble.byMatch).filter(m=>m[g.id]).length} reviews stored</p>}{g.legs.length ? <><div>Combined observed odds: {g.combinedOdds?.toFixed(2)}</div>{g.legs.map(l=><div key={l.matchId} className="rounded border p-2"><strong>{l.match}</strong><div>{l.market} · {l.selection} · {l.odds.toFixed(2)} ({l.book??"provider"})</div><ModelMarks leg={l} ensemble={ensemble}/></div>)}</> : <p className="text-muted-foreground">Not enough eligible reviewed matches.</p>}</div>)}</div>}
+      </section>}
       {/* Gemini AI parlays — same builder and rules, Gemini's picks */}
       {gemini && (
         <div className="space-y-3 pt-4">
@@ -337,7 +351,7 @@ export function DailyParlays({ date }: { date: string }) {
               {gemini.note ?? "No Gemini parlays for this date."}
             </CardContent></Card>
           ) : (
-            <ParlayGrid parlays={gemini.parlays} record={gemini.record} ai />
+            <ParlayGrid parlays={gemini.parlays} record={gemini.record} ai ensemble={ensemble} />
           )}
 
           {/* Gemini BTTS + Win multi — 4–6 legs backed by the prediction sites */}
@@ -350,7 +364,7 @@ export function DailyParlays({ date }: { date: string }) {
               </div>
               {gemini.multi.parlay ? (
                 <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  <MultiCard p={gemini.multi.parlay} record={gemini.multi.record} />
+                  <MultiCard p={gemini.multi.parlay} record={gemini.multi.record} ensemble={ensemble} />
                 </div>
               ) : (
                 <Card><CardContent className="py-6 text-center text-sm text-muted-foreground">

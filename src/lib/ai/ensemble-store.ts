@@ -1,0 +1,28 @@
+import {db} from "@/lib/db";
+import {loadAnalyses} from "./analyses-store";
+import {modelIds,validReview,type VotesByModel} from "./ensemble";
+export const reviewKey=(model:string,id:string)=>"ensemble:v1:"+model+":"+id;
+export async function loadEnsemble(matches:{id:string;kickoffUtc:Date|string}[]) {
+  const models=modelIds(), byMatch:Record<string,VotesByModel>={};
+  if(!models.length||!matches.length)return {models,byMatch};
+  const local=models.filter(m=>m.startsWith("ollama:"));
+  const keys=matches.flatMap(m=>local.map(model=>reviewKey(model,m.id)));
+  const [rows,gemini]=await Promise.all([
+    keys.length?db.modelState.findMany({where:{key:{in:keys}},select:{key:true,notes:true}}):[],
+    models.some(m=>m.startsWith("gemini:"))?loadAnalyses(matches.map(m=>m.id)):new Map(),
+  ]);
+  const stored=new Map(rows.map(r=>[r.key,r.notes]));
+  for(const match of matches) {
+    const reviews:VotesByModel={};
+    for(const model of models) {
+      try {
+        const g=gemini.get(match.id);
+        const raw=model.startsWith("gemini:")?(g?{...g,model:"gemini:"+g.model}:null):JSON.parse(stored.get(reviewKey(model,match.id))??"null");
+        const review=validReview(raw,model,match.kickoffUtc);
+        if(review)reviews[model]=review;
+      } catch { /* malformed or missing review */ }
+    }
+    byMatch[match.id]=reviews;
+  }
+  return {models,byMatch};
+}

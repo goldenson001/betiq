@@ -18,6 +18,9 @@ import { buildGeminiParlays } from "@/lib/ai/gemini-parlays";
 import { getGeminiModel } from "@/lib/ai/gemini-learning";
 import { loadAnalyses } from "@/lib/ai/analyses-store";
 import { buildBttsWinMulti } from "@/lib/ai/btts-win-multi";
+import {loadEnsemble} from "@/lib/ai/ensemble-store";
+import {buildModelParlays} from "@/lib/ai/ensemble-parlays";
+import {validDate} from "@/lib/admin/job-policy";
 import { AI_STATUS_KEY } from "@/lib/ai/match-analysis";
 
 
@@ -40,13 +43,14 @@ const SELECT = {
   homeForm: true, awayForm: true,
   league: { select: { name: true } },
   predictions: {
-    where: { market: { in: ["1x2", "double_chance", "ou25"] } },
+    where: { market: { in: ["1x2", "double_chance", "ou25", "ou15", "ou35", "btts"] } },
     select: { market: true, selection: true, probability: true, coverage: true },
   },
 } as const;
 
 export async function GET(req: NextRequest) {
   const date = new URL(req.url).searchParams.get("date") ?? brusselsDateString();
+  if(!validDate(date))return NextResponse.json({ok:false,error:"Invalid date"},{status:400});
   try {
     const today = (await db.match.findMany({
       where: { matchDate: date },
@@ -105,8 +109,10 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const ensemble=await loadEnsemble(todayKept);
+    const modelParlays=buildModelParlays(todayKept,ensemble.models,ensemble.byMatch);
     return NextResponse.json({
-      ok: true, date, ...built, record, history: days,
+      ok: true, date, ensemble:{...ensemble,groups:modelParlays}, ...built, record, history: days,
       gemini: { ...gemini, record: geminiRecord, run: geminiRun, multi: { ...multi, record: multiRecord } },
     });
   } catch (err) {

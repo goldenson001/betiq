@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { summarizeHistory } from "@/lib/prediction/match-history";
+import {loadEnsemble} from "@/lib/ai/ensemble-store";
 import { loadOpenFootballHistory } from "@/lib/scrapers/openfootball-history";
 // The matchId query is request-time; only public archive files use fetch revalidation.
 export async function GET(req: NextRequest) {
@@ -16,7 +17,7 @@ export async function GET(req: NextRequest) {
       db.match.findMany({where:{...where,awayTeam:fixture.awayTeam},select,orderBy:{kickoffUtc:"desc"},take:24}),
       db.match.findMany({where:{...where,OR:[{homeTeam:fixture.homeTeam,awayTeam:fixture.awayTeam},{homeTeam:fixture.awayTeam,awayTeam:fixture.homeTeam}]},select,orderBy:{kickoffUtc:"desc"},take:20})
     ]) : [[],[],[]];
-    const archive = await loadOpenFootballHistory(fixture,fixture.league);
-    return NextResponse.json({archive,source:"BetIQ stored match results (same league only)",...summarizeHistory([...home,...away,...meetings],fixture)});
+    const [archive,ensemble] = await Promise.all([loadOpenFootballHistory(fixture,fixture.league),loadEnsemble([fixture])]);
+    return NextResponse.json({archive,ensemble:{models:ensemble.models,reviews:ensemble.byMatch[fixture.id]??{}},source:"BetIQ stored match results (same league only)",...summarizeHistory([...home,...away,...meetings],fixture)});
   } catch {return NextResponse.json({error:"Research history unavailable"},{status:503});}
 }
