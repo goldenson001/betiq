@@ -27,11 +27,9 @@ import {
   Globe,
   BarChart3,
   Loader2,
-  Info,
   Shield,
   Activity,
   Radio,
-  X,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { MatchCard, type MatchView } from "@/components/dashboard/match-card";
@@ -43,6 +41,7 @@ import { PickListSkeleton, PickTabEmpty } from "@/components/dashboard/pick-list
 import { WonParlaysHistory } from "@/components/dashboard/won-parlays-history";
 import { ParlayHistorySummary } from "@/components/dashboard/parlay-history-summary";
 import { DailyParlays } from "@/components/dashboard/daily-parlays";
+import type { SyncReport } from "@/lib/sync-coverage";
 import { PickGuide } from "@/components/dashboard/pick-guide";
 import { BetRecords } from "@/components/dashboard/bet-records";
 import { PaperTradingPanel } from "@/components/dashboard/paper-trading-panel";
@@ -333,38 +332,6 @@ export default function Home() {
   const [liveRefreshEnabled, setLiveRefreshEnabled] = useState(true);
   const [liveData, setLiveData] = useState<ScoresLiveResponse | null>(null);
 
-  // ── Info banner dismiss state ───────────────────────────────────────────
-  // The "Live ESPN data" banner is informational and only needs to be seen
-  // once per session. After the user dismisses it (or after 12 seconds
-  // auto-dismiss), it stays hidden until the next session. Stored in
-  // sessionStorage so a fresh tab always shows it at least once.
-  const [infoBannerDismissed, setInfoBannerDismissed] = useState(false);
-  useEffect(() => {
-    try {
-      if (typeof window !== "undefined" && window.sessionStorage.getItem("betiq_info_banner_dismissed") === "1") {
-        setInfoBannerDismissed(true);
-      }
-    } catch {
-      // sessionStorage may throw in some privacy modes — fail silently.
-    }
-    // Auto-dismiss after 12 seconds the first time the user sees it.
-    if (!infoBannerDismissed) {
-      const t = setTimeout(() => dismissInfoBanner(), 12_000);
-      return () => clearTimeout(t);
-    }
-  }, []);
-
-  function dismissInfoBanner() {
-    setInfoBannerDismissed(true);
-    try {
-      if (typeof window !== "undefined") {
-        window.sessionStorage.setItem("betiq_info_banner_dismissed", "1");
-      }
-    } catch {
-      // ignore
-    }
-  }
-
   // ── Owner mode (no login, no lock button) ───────────────────────────────
   // The user wants the "Won Parlays History" view to behave like the
   // Performance tab — auto-visible to them (the site owner) without any
@@ -422,6 +389,20 @@ export default function Home() {
     staleTime: 60_000,
   });
 
+  const coverageQuery=useQuery<{configured:boolean;todayStatus:string;coverage:SyncReport|null}>({
+    queryKey:["preview-coverage",date],
+    queryFn:async()=>{
+      const r=await fetch("/api/preview-sync?date="+encodeURIComponent(date),{cache:"no-store"});
+      if(!r.ok)throw new Error("Synchronization status unavailable");
+      return r.json();
+    },
+    staleTime:60_000,refetchInterval:60_000,retry:false,
+  });
+  const coverage=coverageQuery.data?.coverage;
+  const coverageLabel=coverageQuery.isError?"Synchronization status unavailable":coverageQuery.isLoading?"Checking synchronization":
+    coverage?.status==="running"?"Synchronization in progress":coverage?.status==="ready"?"ESPN fixtures received":
+    coverage?.status==="limited"?"Limited fixture coverage — fallback sources":coverage?.status==="unconfirmed"?"No fixtures confirmed — coverage unverified":
+    coverage?.status==="failed"?"Synchronization incomplete":coverageQuery.data?.configured?"No recorded synchronization for this date":"Automatic synchronization not configured";
   // ── Auto-fetch tomorrow (or any future date) when navigating forward ───────
   // When the user clicks the right arrow to view a future date that has no
   // matches yet, automatically trigger the scrape→predict→parlay pipeline so
@@ -718,28 +699,16 @@ export default function Home() {
 
       {/* Main */}
       <main className="flex-1 container mx-auto px-3 sm:px-4 py-4 sm:py-6 space-y-4 sm:space-y-5">
-        {/* Live data banner — dismissible (auto-dismiss after 12s or click X).
-            Persists dismissal in sessionStorage so it stays gone for the session. */}
-        {!infoBannerDismissed && (
-          <div className="rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-3 py-2 text-xs flex items-start gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
-            <Info className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
-            <div className="text-emerald-900 dark:text-emerald-200 flex-1">
-              <strong className="font-semibold">Live ESPN data.</strong> Today's fixtures, team form, head-to-head records,
-              and DraftKings odds are pulled in real time from the ESPN Soccer API, with extra odds from The Odds API
-              and fixtures from football-data.org. The confidence engine, value-bet finder and self-learning feedback
-              loop run end-to-end on the resulting data.
-            </div>
-            <button
-              type="button"
-              onClick={dismissInfoBanner}
-              aria-label="Dismiss info banner"
-              className="shrink-0 ml-1 p-1 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition-colors"
-              title="Dismiss (auto-hides in 12s)"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+        <div className="rounded-lg border bg-muted/30 px-3 py-2 text-xs space-y-1" role="status">
+          <div className="flex flex-wrap gap-2 items-center">
+            <strong>{coverageLabel}</strong>
+            {coverage && <span className="text-muted-foreground">Checked {new Date(coverage.at).toLocaleString("en-GB",{timeZone:"Europe/Brussels"})} (Brussels)</span>}
           </div>
-        )}
+          {coverage && coverage.sources.length>0 && <div className="flex flex-wrap gap-2 text-muted-foreground">
+            {coverage.sources.map(s=><span key={s.source}>{s.source}: {s.status==="failed"?"unavailable":s.fixtures+" fixture records"}</span>)}
+          </div>}
+          <div className="text-muted-foreground">Stored fixtures and predictions are shown below. Source coverage and bookmaker odds vary by match; no guarantee of all leagues.</div>
+        </div>
 
         {/* Paper trading panel — owner-only. Shows € bankroll, P&L, ML status */}
         {isOwner && <PaperTradingPanel />}
@@ -1006,7 +975,7 @@ export default function Home() {
                   <p className="text-xs text-muted-foreground mt-1">
                     {autoFetching
                       ? "Pulling fixtures from ESPN, generating predictions, and building parlays. This takes 10–30 seconds."
-                      : "Click Refresh Data to trigger the scrape → predict → parlay pipeline."}
+                      : isOwner ? "Click Refresh Data to retry fixture ingestion." : "No stored fixtures for this date. Check the synchronization status above; this does not prove that no matches are scheduled."}
                   </p>
                   {autoFetching && (
                     <div className="mt-3 flex items-center justify-center gap-2 text-xs text-primary">

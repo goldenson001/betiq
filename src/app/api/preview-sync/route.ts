@@ -9,20 +9,25 @@ import { refreshStatisticalReviews } from "@/lib/ai/statistical-refresh";
 import { getOutcomeModel } from "@/lib/learning/outcome-model";
 import { candidateToken, tokenMatches, previewSyncAllowed, PREVIEW_CRON_HASH, PREVIEW_CRON_STATE, PREVIEW_CRON_LAST, PREVIEW_CRON_EXPRESSION, retryableClaim, PREVIEW_RETRY_DELAY_MS } from "@/lib/preview-sync-policy";
 
+import { coverageStatus, sourceCoverage, reportKey, readReport, reportForDisplay, canFreezeCoverage, validCalendarDate, shiftCalendarDate, type SyncReport } from "@/lib/sync-coverage";
+
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 const unavailable = () => NextResponse.json({ok:false,error:"Not found"},{status:404});
 const unauthorized = () => NextResponse.json({ok:false,error:"Unauthorized"},{status:401});
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   if (!previewSyncAllowed()) return unavailable();
+  const date=req.nextUrl.searchParams.get('date')??brusselsDateString();
+  if(!validCalendarDate(date))return NextResponse.json({ok:false,error:'Invalid date'},{status:400});
   try {
-    const [config,last,claim] = await Promise.all([
+    const [config,last,claim,report] = await Promise.all([
       db.modelState.findUnique({where:{key:PREVIEW_CRON_STATE}}),
       db.modelState.findUnique({where:{key:PREVIEW_CRON_LAST}}),
-      db.modelState.findUnique({where:{key:"previewCron:day:"+brusselsDateString()}})
+      db.modelState.findUnique({where:{key:"previewCron:day:"+brusselsDateString()}}),
+      db.modelState.findUnique({where:{key:reportKey(date)}})
     ]);
-    return NextResponse.json({ok:true,configured:config?.notes==="scheduled",scheduleUtc:PREVIEW_CRON_EXPRESSION,todayStatus:claim?.notes??"not-started",lastRun:last?.notes?JSON.parse(last.notes):null});
+    return NextResponse.json({ok:true,configured:config?.notes==="scheduled",scheduleUtc:PREVIEW_CRON_EXPRESSION,todayStatus:claim?.notes??"not-started",lastRun:last?.notes?JSON.parse(last.notes):null,date,coverage:reportForDisplay(readReport(report?.notes,date))},{headers:{"Cache-Control":"no-store"}});
   } catch {
     return NextResponse.json({ok:false,error:"Preview status unavailable"},{status:503});
   }
@@ -35,6 +40,12 @@ export async function POST(req: NextRequest) {
   let claimed = false;
   let attempt=1;
   let stage="authorization";
+  let report:SyncReport|null=null;
+  async function saveReport(next:SyncReport){
+    const key=reportKey(next.date),data={value:Date.parse(next.at),notes:JSON.stringify(next)};
+    await db.modelState.upsert({where:{key},create:{key,...data},update:data});
+    report=next;
+  }
   const date = brusselsDateString();
   const key = "previewCron:day:" + date;
   try {
@@ -56,30 +67,45 @@ export async function POST(req: NextRequest) {
     stage="result-settlement";
     const settlement=[];
     for (const days of [2,1]) {
-      const prior=brusselsDateString(new Date(Date.now()-days*86400000));
+      const prior=shiftCalendarDate(date,-days);
       if(await db.match.count({where:{matchDate:prior,resultProcessed:false}})>0) settlement.push({date:prior,...await processResultsForDate(prior)});
     }
     stage="model-training";
     await getOutcomeModel({retrain:true});
     const details=[];
-    for (const day of [date,brusselsDateString(new Date(Date.now()+86400000))]) {
+    let needsRetry=false;
+    for (const day of [date,shiftCalendarDate(date,1)]) {
       stage="fixture-ingestion";
-      const scraped=await runAllScrapers(day);if (!scraped.results.some(x=>!x.error)) throw new Error("All free data sources unavailable");
+      await saveReport({date:day,at:new Date().toISOString(),stage,status:"running",sources:[]});
+      const scraped=await runAllScrapers(day);
+      const sources=sourceCoverage(scraped.results,day),status=coverageStatus(sources);
+      await saveReport({date:day,at:new Date().toISOString(),stage,status:"running",sources});
+      if(status!=="ready")needsRetry=true;
+      if(status==="failed"||status==="unconfirmed"){
+        await saveReport({date:day,at:new Date().toISOString(),stage,status,sources});
+        details.push({date:day,fixtures:scraped.matchesStored,predictions:0,coverage:status,successfulSources:sources.filter(s=>s.status!=="failed").map(s=>s.source)});
+        report=null;
+        continue;
+      }
       stage="prediction-generation";
       const predicted=await generatePredictionsForDate(day);
       stage="parlay-generation";
-      await buildAndPersistParlays(day);
+      // Do not freeze daily groups on fallback-only coverage before the scheduled retry.
+      if(canFreezeCoverage(status,attempt))await buildAndPersistParlays(day);
       stage="statistical-reviews";
-      const statistical=await refreshStatisticalReviews(day);
-      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
+      const statistical=canFreezeCoverage(status,attempt)?await refreshStatisticalReviews(day):null;
+      await saveReport({date:day,at:new Date().toISOString(),stage:"pipeline-complete",status,sources});
+      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,coverage:status,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
+      report=null;
     }
-    const result={status:"completed",at:new Date().toISOString(),attempt,settlement,details};
+    const result={status:needsRetry?"limited":"completed",at:new Date().toISOString(),attempt,settlement,details};
     await db.modelState.upsert({where:{key:PREVIEW_CRON_LAST},create:{key:PREVIEW_CRON_LAST,value:Date.now(),notes:JSON.stringify(result)},update:{value:Date.now(),notes:JSON.stringify(result)}});
-    await db.modelState.upsert({where:{key:"last_pipeline_run_date"},create:{key:"last_pipeline_run_date",value:Date.now(),notes:result.at},update:{value:Date.now(),notes:result.at}});
-    await db.modelState.update({where:{key},data:{notes:"completed"}});
-    return NextResponse.json({ok:true,...result});
+    if(!needsRetry)await db.modelState.upsert({where:{key:"last_pipeline_run_date"},create:{key:"last_pipeline_run_date",value:Date.now(),notes:result.at},update:{value:Date.now(),notes:result.at}});
+    await db.modelState.update({where:{key},data:{notes:needsRetry?(attempt===2?"failed-retry":"failed"):"completed"}});
+    return NextResponse.json({ok:!needsRetry,...result},{status:needsRetry?503:200});
   } catch {
     if(claimed) {
+      if(report){const previous=report as SyncReport;await saveReport({...previous,at:new Date().toISOString(),stage,status:"failed"}).catch(()=>{});}
       const result={status:"failed",at:new Date().toISOString(),attempt,stage};
       await db.modelState.upsert({where:{key:PREVIEW_CRON_LAST},create:{key:PREVIEW_CRON_LAST,value:Date.now(),notes:JSON.stringify(result)},update:{value:Date.now(),notes:JSON.stringify(result)}}).catch(()=>{});
       await db.modelState.update({where:{key},data:{notes:attempt===2?"failed-retry":"failed"}}).catch(()=>{});
