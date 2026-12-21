@@ -42,8 +42,8 @@ export function validVotes(value:unknown,options:MarketOptions=VOTE_MARKETS):Vot
 export function validReview(value:unknown,model:string,kickoff:Date|string,now=new Date(),teams?:Teams):Review|null {
   if(!value||typeof value!=="object")return null;
   const r=value as Partial<Review>;
-  const t=Date.parse(r.generatedAt??"");
-  if(!Array.isArray(r.picks)||r.model!==model||!Number.isFinite(t)||t>=+new Date(kickoff)||t>+now)return null;
+  const t=Date.parse(r.generatedAt??""), start=+new Date(kickoff);
+  if(!Array.isArray(r.picks)||r.model!==model||!Number.isFinite(t)||!Number.isFinite(start)||!Number.isFinite(+now)||t>=start||t>+now)return null;
   const picks=validVotes(r.picks,teams?expandedOptions(teams):VOTE_MARKETS);
   return {model,generatedAt:r.generatedAt!,picks};
 }

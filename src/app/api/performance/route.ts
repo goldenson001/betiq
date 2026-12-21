@@ -20,6 +20,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { brusselsDateString } from "@/lib/time/brussels";
 import { oddsView } from "@/lib/odds/real-odds";
 import { dedupeForDisplay } from "@/lib/dedupe-view";
 import { buildDailyParlays, type DPMatch } from "@/lib/daily-parlays/builder";
@@ -53,15 +54,15 @@ export async function GET(req: NextRequest) {
   const days = Math.min(365, Math.max(1, parseInt(searchParams.get("days") ?? "30", 10) || 30));
 
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = brusselsDateString();
     const cutoff = shiftDate(today, -days);
 
     const matches = await db.match.findMany({
-      where: { matchDate: { gte: cutoff, lte: today }, status: "finished" },
+      where: { matchDate: { gte: cutoff, lte: today }, status: "finished", resultProcessed:true },
       select: {
         id: true, matchDate: true, kickoffUtc: true, kickoffBrussels: true, createdAt: true,
         homeTeam: true, awayTeam: true, status: true, homeScore: true, awayScore: true,
-        htHomeScore: true, corners: true, cards: true, leagueId: true, homeForm: true, awayForm: true,
+        htHomeScore: true, htAwayScore:true, corners: true, cards: true, leagueId: true, homeForm: true, awayForm: true,
         oddsJson: true, bestBookOddsJson: true, h2hJson: true,
         league: { select: { name: true } },
         predictions: {
@@ -102,10 +103,9 @@ export async function GET(req: NextRequest) {
       for (const m of kept) {
         for (const p of m.predictions as Pick[]) {
           // Not really gradable → skip (recorded as losses in the past).
-          if ((p.market === "htft" && m.htHomeScore === null)
+          if ((p.market === "htft" && (m.htHomeScore === null || m.htAwayScore === null))
             || (p.market === "corners_ou" && m.corners === null)
-            || (p.market === "cards_ou" && m.cards === null)
-            || p.market === "win_btts") continue;
+            || (p.market === "cards_ou" && m.cards === null)) continue;
           const y = p.correct ? 1 : 0;
           dTot++; dCor += y;
           dBrier += (p.probability - y) ** 2;
@@ -275,6 +275,7 @@ async function legacySnapshots(days: number) {
 
   return NextResponse.json({
     ok: true,
+    live:false,
     snapshots: snapshots.map((s) => ({
       ...s,
       marketBreakdown: s.marketBreakdownJson ? JSON.parse(s.marketBreakdownJson) : {},

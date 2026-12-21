@@ -1,4 +1,4 @@
-import {expandedOptions,validVotes,type Teams,type Vote,type VotesByModel} from "./ensemble";
+import {expandedOptions,validVotes,validReview,type Teams,type Vote,type VotesByModel} from "./ensemble";
 export type ResultMatch=Teams&{id:string;status:string;resultProcessed?:boolean;homeScore:number|null;awayScore:number|null;htHomeScore?:number|null;htAwayScore?:number|null;corners?:number|null;cards?:number|null};
 export type Grade="won"|"lost"|"void"|"ungraded";
 const count=(n:unknown):n is number=>typeof n==="number"&&Number.isInteger(n)&&n>=0;
@@ -29,20 +29,31 @@ export function gradeVote(p:Vote,m:ResultMatch):Grade {
 }
 type Count={won:number;lost:number;void:number;ungraded:number};
 const blank=():Count=>({won:0,lost:0,void:0,ungraded:0});
-export function modelPerformance(matches:ResultMatch[],models:string[],reviews:Record<string,VotesByModel>) {
+export function modelPerformance(matches:(ResultMatch&{kickoffUtc:Date|string})[],models:string[],reviews:Record<string,VotesByModel>,now=new Date()) {
   return models.map(model=>{
     const total=blank(),markets:Record<string,Count>={};
-    for(const m of matches)for(const p of reviews[m.id]?.[model]?.picks??[]){
-      const grade=gradeVote(p,m);
-      total[grade]++;(markets[p.market]??=blank())[grade]++;
+    let reviewedMatches=0,gradedMatches=0,abstainedMatches=0;
+    for(const m of matches){
+      const review=validReview(reviews[m.id]?.[model],model,m.kickoffUtc,now,m);
+      if(!review)continue;
+      reviewedMatches++;
+      if(!review.picks.length)abstainedMatches++;
+      let graded=false;
+      for(const p of review.picks){
+        const grade=gradeVote(p,m);
+        total[grade]++;(markets[p.market]??=blank())[grade]++;
+        if(grade==="won"||grade==="lost")graded=true;
+      }
+      if(graded)gradedMatches++;
     }
-    return {model,...total,accuracy:total.won+total.lost?total.won/(total.won+total.lost):null,markets};
+    return {model,...total,eligibleMatches:matches.length,reviewedMatches,gradedMatches,abstainedMatches,missingReviews:matches.length-reviewedMatches,
+      accuracy:total.won+total.lost?total.won/(total.won+total.lost):null,markets};
   });
 }
 
 type AuditMatch=ResultMatch&{kickoffUtc:Date|string;matchDate?:string};
 type AuditLeg=Vote&{matchId:string;match:string;odds:number;book:string|null;grade:Grade;score:string|null};
-export type FrozenAudit={id:string;name:string;date:string|null;capturedAt:string;combinedOdds:number;grade:Grade;integrity:"verified"|"unverified";legs:AuditLeg[]};
+export type FrozenAudit={id:string;name:string;model:string|null;date:string|null;capturedAt:string;combinedOdds:number;grade:Grade;integrity:"verified"|"unverified";legs:AuditLeg[]};
 const object=(x:unknown):Record<string,unknown>|null=>x&&typeof x==="object"&&!Array.isArray(x)?x as Record<string,unknown>:null;
 
 /** Read the original frozen selections and prices, not today's recomputed groups.
@@ -80,15 +91,15 @@ export function frozenAudit(snapshots:unknown[],matches:AuditMatch[],now=new Dat
       seen.add(key);
       const grades=legs.map(l=>l.grade);
       const grade:Grade=!integrity?"ungraded":grades.includes("lost")?"lost":grades.includes("ungraded")?"ungraded":grades.every(x=>x==="void")?"void":"won";
-      output.push({id:g.id,name:g.name,date,capturedAt:snap.capturedAt,combinedOdds:legs.reduce((p,l)=>p*l.odds,1),grade,integrity:integrity?"verified":"unverified",legs});
+      output.push({id:g.id,name:g.name,model:typeof g.model==="string"?g.model:null,date,capturedAt:snap.capturedAt,combinedOdds:legs.reduce((p,l)=>p*l.odds,1),grade,integrity:integrity?"verified":"unverified",legs});
     }
   }
   return output;
 }
 export function frozenPerformance(snapshots:unknown[],matches:AuditMatch[]) {
-  const record:Record<string,{name:string;won:number;lost:number;void:number;ungraded:number}>={};
+  const record:Record<string,{id:string;name:string;model:string|null;won:number;lost:number;void:number;ungraded:number}>={};
   for(const g of frozenAudit(snapshots,matches)){
-    const r=record[g.id]??={name:g.name,...blank()};r[g.grade]++;
+    const r=record[g.id]??={id:g.id,name:g.name,model:g.model,...blank()};r[g.grade]++;
   }
   return Object.values(record);
 }

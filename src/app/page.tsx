@@ -168,6 +168,7 @@ interface ScoresLiveResponse {
 }
 
 interface PerformanceResponse {
+  live?:boolean;
   ok: boolean;
   snapshots: SnapshotView[];
   sources: SourceView[];
@@ -1251,6 +1252,7 @@ export default function Home() {
                 sources={performanceQuery.data.sources}
                 aggregates={performanceQuery.data.aggregates}
                 marketAgg={performanceQuery.data.marketAgg}
+                live={performanceQuery.data.live}
               />
             )}
           </TabsContent>

@@ -18,6 +18,7 @@ import {
 } from "recharts";
 import { TrendingUp, TrendingDown, Target, Trophy, Activity } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ModelAuditPanel } from "./model-audit-panel";
 import { ArchiveBenchmarkPanel } from "./archive-benchmark-panel";
 import { LearningPanel } from "./learning-panel";
 import { GeminiRecord } from "./gemini-record";
@@ -62,6 +63,7 @@ export interface AggregatesView {
   totalCorrect: number;
   aggregateWinRate: number;
   aggregateRoi: number;
+  pricedBets?:number;
   parlaysMade: number;
   parlaysWon: number;
   parlayWinRate: number;
@@ -79,6 +81,7 @@ interface PerformanceDashboardProps {
   sources: SourceView[];
   aggregates: AggregatesView;
   marketAgg: MarketAggView;
+  live?:boolean;
 }
 
 function Sparkline({
@@ -185,6 +188,7 @@ export function PerformanceDashboard({
   sources,
   aggregates,
   marketAgg,
+  live,
 }: PerformanceDashboardProps) {
   const winRatePct = (aggregates.aggregateWinRate * 100).toFixed(1);
   const roiPct = (aggregates.aggregateRoi * 100).toFixed(2);
@@ -223,7 +227,9 @@ export function PerformanceDashboard({
 
   return (
     <div className="space-y-5">
+      <ModelAuditPanel />
       <ArchiveBenchmarkPanel />
+      <p className="text-xs text-muted-foreground">{live ? "Legacy engine results below are calculated from stored graded picks; parlay ROI is reconstructed, not a frozen pre-match record." : "Legacy summaries below are stored historical snapshots, not the recorded model audit. Figures can be unavailable or stale."}</p>
       {/* Top stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <StatCard
@@ -235,15 +241,15 @@ export function PerformanceDashboard({
         />
         <StatCard
           label="Aggregate Win Rate"
-          value={`${winRatePct}%`}
-          delta={snapshots.length > 0 ? `${snapshots.length} match days · live from graded picks` : "Awaiting data"}
+          value={aggregates.totalPredictions?`${winRatePct}%`:"—"}
+          delta={snapshots.length > 0 ? `${snapshots.length} match days · ${live?"stored graded picks":"legacy snapshots"}` : "Awaiting data"}
           icon={Target}
           trend={aggregates.aggregateWinRate >= 0.5 ? "up" : "down"}
         />
         <StatCard
           label="ROI (flat 1u)"
-          value={`${roiPct}%`}
-          delta={aggregates.aggregateRoi >= 0 ? "Profitable · real bookmaker prices only" : "Below breakeven · real bookmaker prices only"}
+          value={aggregates.pricedBets?`${roiPct}%`:"—"}
+          delta={!aggregates.pricedBets?"No verified priced sample":aggregates.aggregateRoi >= 0 ? "Profitable · real bookmaker prices only" : "Below breakeven · real bookmaker prices only"}
           icon={TrendingUp}
           trend={aggregates.aggregateRoi >= 0 ? "up" : "down"}
         />
@@ -363,7 +369,7 @@ export function PerformanceDashboard({
                   dataKey="parlayRoi"
                   stroke="var(--chart-4)"
                   strokeWidth={2}
-                  name="Parlay ROI"
+                  name="Reconstructed parlay ROI"
                   dot={{ r: 3 }}
                 />
               </LineChart>

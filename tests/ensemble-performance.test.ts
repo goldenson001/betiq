@@ -35,3 +35,18 @@ describe("expanded AI reviews and tracked outcomes",()=>{
   expect(frozenPerformance([{capturedAt:"2026-03-21",groups:[group]}],[match,two])[0].ungraded).toBe(1);
  });
 });
+
+test("auditing validates review timestamps independently and counts abstentions and missing",()=>{
+ const abstain={...match,id:"abstain"},late={...match,id:"late"},invalid={...match,id:"invalid",kickoffUtc:"bad-date"},missing={...match,id:"missing"};
+ const p={market:"1x2",selection:"1"};
+ const review=(generatedAt:string,picks:typeof p[])=>({model:"m",generatedAt,picks});
+ const result=modelPerformance([match,abstain,late,invalid,missing],["m"],{
+  target:{m:review("2026-03-19",[p,p])},abstain:{m:review("2026-03-19",[])},
+  late:{m:review("2026-03-20T18:00Z",[p])},invalid:{m:review("2026-03-19",[p])}},
+  new Date("2026-03-21T00:00Z"))[0];
+ expect(result.won).toBe(1);expect(result.reviewedMatches).toBe(2);expect(result.gradedMatches).toBe(1);
+ expect(result.abstainedMatches).toBe(1);expect(result.missingReviews).toBe(3);expect(result.eligibleMatches).toBe(5);
+});
+test("no reviewed results means unknown accuracy, not zero percent",()=>{
+ expect(modelPerformance([match],["m"],{})[0].accuracy).toBeNull();
+});
