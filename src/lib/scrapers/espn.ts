@@ -19,6 +19,7 @@
 
 import type { ScrapedMatchData, ScrapeResult, RawSourcePrediction, NormalizedMatch } from "@/lib/types";
 import { fetchWithRotation } from "./http";
+import { americanToDecimal } from "./espn-prices";
 import { validPrice } from "./free-data-policy";
 import { discoverGlobalEvents, type LeagueSpec } from "./global-coverage";
 import { normalizeTeam, makeExternalId } from "./normalize";
@@ -197,7 +198,7 @@ interface EspnOddsEntry {
   underOdds?: number; // American odds (e.g. 130)
   homeTeamOdds?: { favorite?: boolean; underdog?: boolean; moneyLine?: number; spreadOdds?: number };
   awayTeamOdds?: { favorite?: boolean; underdog?: boolean; moneyLine?: number; spreadOdds?: number };
-  drawOdds?: number;
+  drawOdds?: number | { moneyLine?: number };
 }
 
 interface EspnSummaryResponse {
@@ -255,17 +256,6 @@ export interface H2HSummary {
 // American odds → decimal odds converter
 // ──────────────────────────────────────────────────────────────────────────────
 
-function americanToDecimal(american: number | null | undefined): number | null {
-  if (american === null || american === undefined || Number.isNaN(american)) return null;
-  if (!Number.isFinite(american) || american === 0) return null;
-  if (american > 0) {
-    // +500 → 6.00
-    return 1 + american / 100;
-  } else {
-    // -230 → 1.4348
-    return 1 + 100 / Math.abs(american);
-  }
-}
 
 /**
  * Convert decimal odds to a normalized probability (removing the vig).

@@ -156,7 +156,7 @@ const espnOddsEntrySchema = z.object({
     moneyLine: z.number().optional(),
     spreadOdds: z.number().optional(),
   }).passthrough().optional(),
-  drawOdds: z.number().optional(),
+  drawOdds: z.union([z.number(), z.object({ moneyLine: z.number().optional() }).passthrough()]).optional(),
 }).passthrough();
 
 const espnH2HCompetitorSchema = z.object({
