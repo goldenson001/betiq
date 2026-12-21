@@ -6,6 +6,7 @@ import { runAllScrapers } from "@/lib/scrapers/orchestrator";
 import { generatePredictionsForDate } from "@/lib/prediction/engine";
 import { buildAndPersistParlays } from "@/lib/confidence/engine";
 import { brusselsDateString } from "@/lib/time/brussels";
+import { setupPreviewCron } from "./setup-preview-cron";
 
 async function main() {
   const dedicated = previewDatabaseUrl();
@@ -15,6 +16,7 @@ async function main() {
       !dedicated || new URL(dedicated).searchParams.get("schema") !== "betiq") {
     throw new Error("Preview seed refused outside the dedicated v2 schema");
   }
+  try { await setupPreviewCron(); } catch { console.warn("[preview-cron] Schedule setup failed; not marked active."); }
   const date = brusselsDateString();
   const tomorrow = brusselsDateString(new Date(Date.now() + 86400000));
   for (const day of [date, tomorrow]) {

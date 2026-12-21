@@ -85,12 +85,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error: msg,
+        error: "Match data temporarily unavailable",
         hint:
           msg.includes("relation") || msg.includes("no such table")
-            ? "Database schema not applied. Visit /api/trigger?phase=all to run the pipeline, or set up DATABASE_URL pointing at a Postgres instance."
+            ? "Database schema not applied. Check the deployment database configuration."
             : msg.includes("connect")
-              ? "Database connection failed. Check DATABASE_URL in Vercel env vars."
+              ? "Database connection failed. Check the dedicated database configuration."
               : "Unexpected error. Check server logs.",
       },
       { status: 500 }

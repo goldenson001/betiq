@@ -34,7 +34,6 @@ export const OUTCOME_MODEL_KEY = "outcome_model_v1";
 const HALF_LIFE_DAYS = 90;
 const LOOKBACK_DAYS = 365;
 const MIN_MARKET_SAMPLES = 40;
-const MAX_AGE_HOURS = 20;
 const LAMBDA = 5; // ridge strength towards the engine's own probability
 const LAMBDA_LEAGUE = 12; // ridge strength for per-league offsets
 
@@ -281,8 +280,8 @@ async function save(model: OutcomeModel) {
 
 /**
  * The current learned model. Uses a 10-minute in-memory cache, then the DB
- * copy, and retrains when the stored copy is older than 20 hours (or when
- * `retrain` is set). Never throws — returns null if nothing is available,
+ * copy. Only an explicit authenticated job may retrain and persist.
+ * Never throws — returns null if nothing is available,
  * in which case the site simply shows the engine's own numbers.
  */
 export async function getOutcomeModel(opts?: { retrain?: boolean }): Promise<OutcomeModel | null> {
@@ -296,8 +295,7 @@ export async function getOutcomeModel(opts?: { retrain?: boolean }): Promise<Out
         try { model = JSON.parse(row.notes) as OutcomeModel; } catch { model = null; }
       }
     }
-    const stale = !model || Date.now() - new Date(model.trainedAt).getTime() > MAX_AGE_HOURS * 3600000;
-    if (stale) {
+    if (opts?.retrain) {
       model = await trainOutcomeModel();
       await save(model);
     }
