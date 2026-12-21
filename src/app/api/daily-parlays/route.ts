@@ -114,7 +114,7 @@ export async function GET(req: NextRequest) {
 
     const pastKept=[...byDate.values()].flatMap(ms=>dedupeForDisplay(ms).kept);
     const ensemble=await loadEnsemble([...todayKept,...pastKept]);
-    const snapshots=await db.modelState.findMany({where:{key:{in:[date,...pastDates].flatMap(d=>["ensemble:parlays:v1:"+d,"ensemble:stats-parlays:v1:"+d])}},select:{key:true,notes:true}});
+    const snapshots=await db.modelState.findMany({where:{key:{in:[date,...pastDates].flatMap(d=>["ensemble:parlays:v1:"+d,"ensemble:stats-parlays:v1:"+d,"ensemble:worker-parlays:v1:"+d])}},select:{key:true,notes:true}});
     const validSnapshots=snapshots.flatMap(r=>{try{
       const data=r.notes?JSON.parse(r.notes):null;
       return data&&data.date===r.key.slice(-10)?[data]:[];
