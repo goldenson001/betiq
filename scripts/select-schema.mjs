@@ -8,12 +8,13 @@
 import { readFileSync, writeFileSync, copyFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { runtimeDatabaseUrl } from "./preview-database.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
 const prismaDir = join(root, "prisma");
 
-const dbUrl = process.env.DATABASE_URL || "";
+const dbUrl = runtimeDatabaseUrl() || "";
 const sqliteSchema = join(prismaDir, "schema.sqlite.prisma");
 const postgresSchema = join(prismaDir, "schema.postgres.prisma");
 const activeSchema = join(prismaDir, "schema.prisma");
@@ -50,4 +51,4 @@ if (targetContent === activeContent) {
 }
 
 copyFileSync(target, activeSchema);
-console.log(`[select-schema] Active schema set to ${provider} (${dbUrl.slice(0, 25)}...).`);
+console.log(`[select-schema] Active schema set to ${provider} .`);
