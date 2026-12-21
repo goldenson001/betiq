@@ -114,7 +114,7 @@ export async function GET(req: NextRequest) {
 
     const pastKept=[...byDate.values()].flatMap(ms=>dedupeForDisplay(ms).kept);
     const ensemble=await loadEnsemble([...todayKept,...pastKept]);
-    const snapshots=await db.modelState.findMany({where:{key:{in:pastDates.map(d=>"ensemble:parlays:v1:"+d)}},select:{notes:true}});
+    const snapshots=await db.modelState.findMany({where:{key:{in:pastDates.flatMap(d=>["ensemble:parlays:v1:"+d,"ensemble:stats-parlays:v1:"+d])}},select:{notes:true}});
     const frozenRecord=frozenPerformance(snapshots.flatMap(r=>{try{return r.notes?[JSON.parse(r.notes)]:[];}catch{return [];} }),past);
     const performance=modelPerformance(pastKept,ensemble.models,ensemble.byMatch);
     const modelParlays=buildModelParlays(todayKept,ensemble.models,ensemble.byMatch);

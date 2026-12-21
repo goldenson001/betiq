@@ -5,6 +5,7 @@ import { runAllScrapers } from "@/lib/scrapers/orchestrator";
 import { generatePredictionsForDate } from "@/lib/prediction/engine";
 import { buildAndPersistParlays } from "@/lib/confidence/engine";
 import { processResultsForDate } from "@/lib/learning/feedback";
+import { refreshStatisticalReviews } from "@/lib/ai/statistical-refresh";
 import { getOutcomeModel } from "@/lib/learning/outcome-model";
 import { candidateToken, tokenMatches, previewSyncAllowed, PREVIEW_CRON_HASH, PREVIEW_CRON_STATE, PREVIEW_CRON_LAST, PREVIEW_CRON_EXPRESSION } from "@/lib/preview-sync-policy";
 
@@ -54,7 +55,8 @@ export async function POST(req: NextRequest) {
       const scraped=await runAllScrapers(day);
       const predicted=await generatePredictionsForDate(day);
       await buildAndPersistParlays(day);
-      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
+      const statistical=await refreshStatisticalReviews(day);
+      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
       if (!scraped.results.some(x=>!x.error)) throw new Error("All free data sources unavailable");
     }
     const result={status:"completed",at:new Date().toISOString(),details};

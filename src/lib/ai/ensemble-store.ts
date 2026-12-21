@@ -1,11 +1,13 @@
 import {db} from "@/lib/db";
 import {loadAnalyses} from "./analyses-store";
 import {modelIds,validReview,type VotesByModel} from "./ensemble";
+import {previewSyncAllowed} from "@/lib/preview-sync-policy";
+import {STAT_MODELS} from "./statistical-models";
 export const reviewKey=(model:string,id:string)=>"ensemble:v2:"+model+":"+id;
 export async function loadEnsemble(matches:{id:string;kickoffUtc:Date|string;homeTeam:string;awayTeam:string}[]) {
-  const models=modelIds(), byMatch:Record<string,VotesByModel>={};
+  const models=[...modelIds(),...(previewSyncAllowed()?STAT_MODELS:[])], byMatch:Record<string,VotesByModel>={};
   if(!models.length||!matches.length)return {models,byMatch};
-  const local=models.filter(m=>m.startsWith("ollama:"));
+  const local=models.filter(m=>!m.startsWith("gemini:"));
   const keys=matches.flatMap(m=>local.flatMap(model=>[reviewKey(model,m.id),"ensemble:v1:"+model+":"+m.id]));
   const [rows,gemini]=await Promise.all([
     keys.length?db.modelState.findMany({where:{key:{in:keys}},select:{key:true,notes:true}}):[],

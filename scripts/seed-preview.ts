@@ -7,6 +7,7 @@ import { generatePredictionsForDate } from "@/lib/prediction/engine";
 import { buildAndPersistParlays } from "@/lib/confidence/engine";
 import { brusselsDateString } from "@/lib/time/brussels";
 import { setupPreviewCron } from "./setup-preview-cron";
+import { refreshStatisticalReviews } from "@/lib/ai/statistical-refresh";
 import { recoverPreviewPrices } from "./recover-preview-prices";
 
 async function main() {
@@ -23,10 +24,14 @@ async function main() {
   await recoverPreviewPrices([date, tomorrow]);
   for (const day of [date, tomorrow]) {
     const marker = "previewSeed:" + day;
-    if (await db.modelState.findUnique({ where: { key: marker } })) continue;
+    if (await db.modelState.findUnique({ where: { key: marker } })) {
+      console.log("[preview-statistics]",day,await refreshStatisticalReviews(day));
+      continue;
+    }
     const scraped = await runAllScrapers(day);
     const predicted = await generatePredictionsForDate(day);
     await buildAndPersistParlays(day);
+    console.log("[preview-statistics]",day,await refreshStatisticalReviews(day));
     console.log("[preview-seed]", day, { fixtures: scraped.matchesStored, predictions: predicted.predictions });
     if (scraped.matchesStored > 0) {
       await db.modelState.upsert({ where: { key: marker }, create: { key: marker, value: Date.now(), notes: "Free-source preview seed" }, update: {} });
