@@ -70,7 +70,7 @@ export function buildGeminiParlays(
 
   // modelWeight 1 → win chance is Gemini's own (corrected) probability only.
   // Cross-check news signal = Gemini's own analysis (it searched the latest news).
-  const built = buildDailyParlays(date, withAi, null, { modelWeight: 1, news: analyses });
+  const built = buildDailyParlays(date, withAi, null, { modelWeight: 1, news: analyses, bestPriceOnly: false });
   const engineOf = new Map(withAi.map(m => [m.id, m.enginePicks]));
   const parlays: GeminiParlay[] = built.parlays.map(p => ({
     ...p,
@@ -84,7 +84,7 @@ export function buildGeminiParlays(
   }));
 
   let note = built.note;
-  if (withAi.length === 0) note = "Gemini hasn't analysed today's matches yet — it runs automatically twice a day (and you can analyse a match from its details).";
+  if (withAi.length === 0) note = "No stored Gemini analyses for these matches. An optional AI model must be configured before this section can populate.";
   else if (withAi.length < eligible.length) note = `${note ? note + " " : ""}Built from the ${withAi.length} of ${eligible.length} priced matches Gemini has analysed so far.`;
 
   return { parlays, poolSize: built.poolSize, note, analysed: withAi.length, eligible: eligible.length, learned, belowMarket };

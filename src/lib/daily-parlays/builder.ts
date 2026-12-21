@@ -1,28 +1,10 @@
-/**
- * Daily parlays — a separate, read-only layer on top of the existing
- * predictions. It does NOT change the prediction engine or the old parlay
- * builder; it only reads today's matches + predictions and assembles
- * parlays from the picks most likely to win.
- *
- * Only legs with real bookmaker prices are used:
- *   - 1X2 (home or away win)          — odds from Match.oddsJson
- *   - Double chance 1X / X2 / 12       — priced from the same real 1X2 odds
- *     (1 / (1/home + 1/draw)); a real double-chance market costs about the same
- *   - Goals over/under 2.5             — odds from Match.bestBookOddsJson
- * (Other markets on the site use estimated odds, so they are left out.)
- *
- * Each leg's win chance = the self-learning model's probability
- * (lib/learning/outcome-model, trained on every graded pick) for markets
- * where it has beaten the raw engine on unseen results; otherwise half the
- * engine's probability + half the bookmaker's (margin-free) probability.
- *
- * Deterministic: the same date always gives the same parlays (predictions
- * are immutable once the day's pipeline has run), so results can be
- * tracked honestly over time.
+/** Read-only combinations from observed, pre-match 1X2 or goal-total quotes.
+ * Historical combinations are reconstructions, not frozen records.
+ * Unquoted markets and contradictory evidence are excluded.
  */
-
 import { learnedProbability, type OutcomeModel } from "@/lib/learning/outcome-model";
 import { crossCheck, type LegCheck, type NewsPicks } from "./cross-check";
+import { quotedMarket } from "./quoted-market";
 
 export type DPMatch = {
   id: string;
@@ -78,11 +60,6 @@ export type DPParlay = {
   status: "won" | "lost" | "pending";
 };
 
-const parse = (s: string | null): any => {
-  if (!s) return null;
-  try { return JSON.parse(s); } catch { return null; }
-};
-
 const r2 = (x: number) => Math.round(x * 100) / 100;
 
 function outcome(leg: { market: string; selection: string }, m: DPMatch): "won" | "lost" | "pending" {
@@ -96,13 +73,9 @@ function outcome(leg: { market: string; selection: string }, m: DPMatch): "won" 
 }
 
 /** All usable legs for one match (real-priced markets only). */
-/** Price taken as the best across many bookmakers (The Odds API), not a single book. */
-const MULTI_BOOK = /odds-api|best of/i;
 
 function legsForMatch(m: DPMatch, model?: OutcomeModel | null, mw = 0.5, bestOnly = false): DPLeg[] {
   const out: DPLeg[] = [];
-  const odds = parse(m.oddsJson);
-  const best = parse(m.bestBookOddsJson);
   const league = m.league?.name ?? "";
   const base = {
     matchId: m.id,
@@ -110,27 +83,14 @@ function legsForMatch(m: DPMatch, model?: OutcomeModel | null, mw = 0.5, bestOnl
     league,
     kickoff: m.kickoffBrussels,
   };
-  const pred = (market: string) => m.predictions.find(p => p.market === market && p.coverage !== "stub");
+  const pred = (market: string) => m.predictions.find(p => p.market === market && p.coverage !== "stub" && Number.isFinite(p.probability) && p.probability > 0 && p.probability <= 1);
 
-  // 1X2 + double chance from the 1X2 prices. Use the best real price across
-  // bookmakers (bestBookOddsJson, from The Odds API) when available, otherwise
-  // the match's own bookmaker odds (ESPN / DraftKings).
-  const price = (k: "home" | "draw" | "away") => {
-    const b = Number(best?.[k]?.price);
-    if (b > 1 && (!bestOnly || MULTI_BOOK.test(String(best[k].book ?? "")))) return { p: b, book: String(best[k].book ?? "best price") };
-    // bestOnly: a single bookmaker's price is not good enough (backtest: −5 to −15% ROI at average odds).
-    return bestOnly ? { p: NaN, book: "" } : { p: Number(odds?.[k]), book: "espn" };
-  };
-  const ph = price("home"), pd_ = price("draw"), pw = price("away");
-  const h = ph.p, d = pd_.p, w = pw.p;
-  // Sanity check: a real 1X2 price set adds up to ~100–120% implied. Far
-  // outside that, the prices come from mismatched feeds (e.g. Lazio 1X at 2.25
-  // with a 92% chance) — don't use them.
-  const book = h > 1 && d > 1 && w > 1 ? 1 / h + 1 / d + 1 / w : 0;
-  if (book >= 0.97 && book <= 1.3) {
-    const ih = 1 / h, id = 1 / d, iw = 1 / w, sum = ih + id + iw;
+  // Actual pre-match 1X2 quotes only. Never mix sources to complete the market.
+  const quoted = quotedMarket(m, ["home","draw","away"] as const, bestOnly);
+  if (quoted) {
+    const h=quoted.home.price, d=quoted.draw.price, w=quoted.away.price;
+    const ih=1/h, id=1/d, iw=1/w, sum=ih+id+iw;
     const q = { "1": ih / sum, X: id / sum, "2": iw / sum } as Record<string, number>;
-
     const p1 = pred("1x2");
     if (p1 && (p1.selection === "1" || p1.selection === "2")) {
       const o = p1.selection === "1" ? h : w;
@@ -141,35 +101,19 @@ function legsForMatch(m: DPMatch, model?: OutcomeModel | null, mw = 0.5, bestOnl
         label: `${p1.selection} (${team} win)`,
         odds: r2(o), modelProb: p1.probability, marketProb: mp,
         winChance: mw * p1.probability + (1 - mw) * mp,
-        priceSource: "bookmaker", book: p1.selection === "1" ? ph.book : pw.book,
+        priceSource: "bookmaker", book: p1.selection === "1" ? quoted.home.book : quoted.away.book,
         result: outcome({ market: "1x2", selection: p1.selection }, m), score: null,
       });
     }
 
-    const pdc = pred("double_chance");
-    if (pdc && ["1X", "X2", "12"].includes(pdc.selection)) {
-      const parts = pdc.selection.split("") as ("1" | "X" | "2")[];
-      const implied = parts.reduce((s, k) => s + (k === "1" ? ih : k === "X" ? id : iw), 0);
-      const o = 1 / implied;
-      const mp = parts.reduce((s, k) => s + q[k], 0);
-      const text = pdc.selection === "1X" ? `${m.homeTeam} or draw`
-        : pdc.selection === "X2" ? `draw or ${m.awayTeam}` : `${m.homeTeam} or ${m.awayTeam}`;
-      out.push({
-        ...base, market: "double_chance", selection: pdc.selection,
-        label: `${pdc.selection} (${text})`,
-        odds: r2(o), modelProb: pdc.probability, marketProb: mp,
-        winChance: mw * pdc.probability + (1 - mw) * mp,
-        priceSource: "from-1x2", book: null,
-        result: outcome({ market: "double_chance", selection: pdc.selection }, m), score: null,
-      });
-    }
   }
 
+  // Double chance is excluded until an actual quote for that market is available.
   // Goals over/under 2.5
   const pou = pred("ou25");
-  const ov = Number(best?.over25?.price), un = Number(best?.under25?.price);
-  const ouMulti = MULTI_BOOK.test(String(best?.over25?.book ?? "")) && MULTI_BOOK.test(String(best?.under25?.book ?? ""));
-  if (pou && (pou.selection === "over" || pou.selection === "under") && ov > 1 && un > 1 && (!bestOnly || ouMulti)) {
+  const totals=quotedMarket(m,["over25","under25"] as const,bestOnly);
+  if (pou && (pou.selection === "over" || pou.selection === "under") && totals) {
+    const ov=totals.over25.price, un=totals.under25.price;
     const io = 1 / ov, iu = 1 / un;
     const isOver = pou.selection === "over";
     const mp = (isOver ? io : iu) / (io + iu);
@@ -178,7 +122,7 @@ function legsForMatch(m: DPMatch, model?: OutcomeModel | null, mw = 0.5, bestOnl
       label: isOver ? "Over 2.5 goals" : "Under 2.5 goals",
       odds: r2(isOver ? ov : un), modelProb: pou.probability, marketProb: mp,
       winChance: mw * pou.probability + (1 - mw) * mp,
-      priceSource: "bookmaker", book: String((isOver ? best?.over25?.book : best?.under25?.book) ?? "bookmaker"),
+      priceSource: "bookmaker", book: isOver ? totals.over25.book : totals.under25.book,
       result: outcome({ market: "ou25", selection: pou.selection }, m), score: null,
     });
   }
@@ -268,9 +212,7 @@ export function buildDailyParlays(
   const bonus = (l: DPLeg) => (l.priceSource === "bookmaker" ? 0.02 : 0);
 
   // 1. Banker Double — the two most likely winners, even at short odds.
-  // Backtest (5 seasons, 36k matches): this high-win-chance style + the
-  // cross-check won 69% (+3.4% ROI, positive every season); forcing odds of
-  // 1.30–2.00 cut it to 54% and a loss.
+  // Prioritize probability without claiming the free-tier policy was backtested.
   const strong = (l: DPLeg) => l.winChance + (l.priceSource === "bookmaker" ? 0.05 : 0);
   const dbl = pick(2, [
     { ok: l => l.odds >= 1.2 && l.odds <= 2.6 && l.winChance >= 0.5, score: strong },
@@ -278,7 +220,7 @@ export function buildDailyParlays(
     { ok: l => l.odds >= 1.01 && l.odds <= 2.6 && l.winChance >= 0.5, score: strong },
   ], "Banker Double");
   if (dbl) parlays.push(makeParlay(`dp-${tag}-double`, "Banker Double",
-    "The 2 picks most likely to win today (cross-checked). Best performer in the 5-season backtest.", dbl));
+    "The 2 picks most likely to win today (cross-checked). Uses recorded pre-match prices; no performance guarantee.", dbl));
 
   // 2. Value Treble — three picks with the best value at decent odds.
   const tre = pick(3, [
@@ -308,14 +250,14 @@ export function buildDailyParlays(
       const legs = found.legs;
       legs.forEach(l => used.add(l.matchId));
       parlays.push(makeParlay(`dp-${tag}-acca`, "Odds-5 Parlay",
-        `For fun, small stakes only: ${legs.length} picks at bigger odds (combined about 5). It lost money in the 5-season backtest.`, legs));
+        `For fun, small stakes only: ${legs.length} picks at bigger odds (combined about 5). Higher combined odds also mean a lower estimated chance of success.`, legs));
       break;
     }
   }
 
   const poolSize = new Set(all.map(l => l.matchId)).size;
   let note: string | null = notes.length ? notes.join(" ") : null;
-  if (parlays.length === 0) note = "Not enough priced matches today to build a parlay.";
+  if (parlays.length === 0) note = "Not enough independently cross-checked matches with observed pre-match prices to build a parlay.";
   else if (parlays.length < 3) note = `${note ? note + " " : ""}Not enough strong picks today for all three parlays — no weak legs were added to fill them.`;
   return { parlays, poolSize, note, rejected };
 }

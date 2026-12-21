@@ -61,6 +61,8 @@ export async function GET(req: NextRequest) {
     const model = await getOutcomeModel();
     // One copy per fixture, so the same game can't appear twice in a parlay.
     const todayKept = dedupeForDisplay(today).kept;
+    const now = new Date();
+    const upcoming = date >= brusselsDateString(now) ? todayKept.filter(m => m.status === "scheduled" && +new Date(m.kickoffUtc) > +now) : todayKept;
 
     // Track record: rebuild the same parlays for the previous days (deterministic).
     const pastDates = Array.from({ length: HISTORY_DAYS }, (_, i) => shiftDate(date, -(i + 1)));
@@ -78,10 +80,10 @@ export async function GET(req: NextRequest) {
     // Engine parlays: every leg cross-checked (H2H → team strength + news from Gemini's analyses).
     // Backtest-led setup: win chance = bookmaker probability (no model blend),
     // best-of-many-bookmakers prices only, every leg cross-checked.
-    const built = buildDailyParlays(date, todayKept, undefined, { news: analyses });
+    const built = buildDailyParlays(date, upcoming, undefined, { news: analyses, bestPriceOnly: false });
     // Today: Gemini's probabilities after its own learned correction. Past days: raw (honest record).
     const gModel = await getGeminiModel();
-    const gemini = buildGeminiParlays(date, todayKept, analyses, gModel);
+    const gemini = buildGeminiParlays(date, upcoming, analyses, gModel);
     const geminiRecord: Record<string, { won: number; lost: number; pending: number }> = {};
     // Gemini BTTS + Win multi (4–6 legs) backed by the prediction sites.
     const multi = buildBttsWinMulti(date, todayKept, analyses, gModel);
@@ -101,7 +103,7 @@ export async function GET(req: NextRequest) {
       }
       const pm = buildBttsWinMulti(d, kept, analyses, gModel).parlay;
       if (pm) multiRecord[pm.status]++;
-      const { parlays } = buildDailyParlays(d, kept, undefined, { news: analyses });
+      const { parlays } = buildDailyParlays(d, kept, undefined, { news: analyses, bestPriceOnly: false });
       if (parlays.length === 0) continue;
       days.push({ date: d, results: parlays.map(p => ({ name: p.name, status: p.status, combinedOdds: p.combinedOdds })) });
       for (const p of parlays) {
@@ -120,9 +122,9 @@ export async function GET(req: NextRequest) {
       ok: true, date, ensemble:{models:ensemble.models,byMatch:Object.fromEntries(todayKept.map(m=>[m.id,ensemble.byMatch[m.id]??{}])),groups:modelParlays,performance,frozenRecord}, ...built, record, history: days,
       gemini: { ...gemini, record: geminiRecord, run: geminiRun, multi: { ...multi, record: multiRecord } },
     });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      { ok: false, error: "Unable to load daily parlay analysis" },
       { status: 500 },
     );
   }

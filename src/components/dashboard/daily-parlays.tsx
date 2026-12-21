@@ -243,7 +243,7 @@ function ParlayGrid({ parlays, record, ai = false, ensemble }: { parlays: Parlay
                       {l.priceSource === "from-1x2" && <sup className="text-[8px] text-muted-foreground ml-0.5">1X2</sup>}
                       {" · "}<span
                         className={l.learned ? "text-violet-500" : "text-muted-foreground"}
-                        title={ai ? "Gemini's final chance (G) compared with the bookmaker's probability (B)" : "Win chance: the bookmaker's own probability (best prices)"}
+                        title={ai ? "Gemini's final chance (G) compared with the bookmaker's probability (B)" : "Win chance: the bookmaker's margin-free probability from recorded quotes"}
                       >{ai && l.marketProb !== undefined
                           ? <>G {Math.round(l.winChance * 100)}% · B {Math.round(l.marketProb * 100)}%</>
                           : <>{Math.round(l.winChance * 100)}%{l.learned ? " AI" : ""}</>}</span>
@@ -305,7 +305,7 @@ export function DailyParlays({ date }: { date: string }) {
       <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground flex gap-2">
         <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
         <div>
-          Legacy engine combinations use recorded form, head-to-head and available AI opinions. The AI does not have live news access. Win-chance estimates are not guarantees; previous-day legacy records are reconstructed, not frozen pre-match selections.
+          Legacy engine combinations use recorded form, head-to-head and available AI opinions. Free-tier combinations use complete observed 1X2 or goal-total quotes, including single-provider prices; no inferred double-chance quotes. The AI does not have live news access. Win-chance estimates are not guarantees; previous-day legacy records are reconstructed, not frozen pre-match selections.
           {note ? <span className="block mt-1 text-amber-600 dark:text-amber-400">{note}</span> : null}
         </div>
       </div>
