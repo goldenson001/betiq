@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { LegacyComparison } from "./legacy-comparison";
 import { windrawwinLinks } from "@/lib/dashboard/windrawwin-links";
 import type { summarizeHistory } from "@/lib/prediction/match-history";
 import type { loadOpenFootballHistory } from "@/lib/scrapers/openfootball-history";
@@ -57,6 +58,7 @@ export function MatchResearch({id,home,away,date}:{id:string;home:string;away:st
       </> : <p className="text-xs text-muted-foreground">{history.archive.status==="unsupported"?"No mapped archive league; other research sources remain available.":"Archive temporarily unavailable."}</p>}
       <a href="https://github.com/openfootball/football.json" target="_blank" rel="noopener noreferrer" className="text-xs underline">Source: OpenFootball (CC0)</a>
     </div>}
+    <LegacyComparison key={id} id={id}/>
     <div className="border-t pt-3 space-y-2">
       <h4 className="text-xs font-semibold">WinDrawWin · external research</h4>
       <p className="text-xs text-muted-foreground">Open the provider's original match preview and statistics. The fixture search may return several dates; confirm the correct fixture. External stats and tips are not imported into BetIQ's prediction model.</p>

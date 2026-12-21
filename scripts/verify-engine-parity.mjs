@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ const fixtures = resolve(process.argv[2] || "scripts/parity-fixtures.json");
 const work = mkdtempSync(join(tmpdir(), "betiq-parity-"));
 // Pure engine calls only. A DB access is a test failure, not a real connection.
 const noDb = 'export const db = new Proxy({}, { get(_, key) { throw new Error("Parity test forbids DB access: " + String(key)); } });\n';
-function run(ref, name) {
+function run(ref, name, mode = "default") {
   const dir = join(work, name);
   mkdirSync(dir);
   const archive = join(work, name + ".tar");
@@ -22,11 +23,15 @@ function run(ref, name) {
   symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
   const env = { PATH: process.env.PATH, HOME: work, NODE_ENV: "test", DISABLE_SCHEDULER: "true",
     DATABASE_URL: "file:./parity-do-not-use.db" };
-  const output = execFileSync("bun", ["run", "scripts/parity-worker.ts", fixtures], {cwd: dir, env, encoding: "utf8", maxBuffer: 8 * 1024 * 1024});
+  const output = execFileSync("bun", ["run", "scripts/parity-worker.ts", fixtures, mode], {cwd: dir, env, encoding: "utf8", maxBuffer: 8 * 1024 * 1024});
   return JSON.parse(output.trim());
 }
 try {
-  const report = compareEngines(run(baseline, "legacy"), run("HEAD", "rebuild"));
+  const original = run(baseline, "legacy");
+  const view = run("HEAD", "legacy-view", "legacy-view");
+  assert.deepEqual(view, original, "Legacy view diverged from pinned original engine");
+  console.log("Legacy view exactly reproduces pinned original for all controlled fixtures");
+  const report = compareEngines(original, run("HEAD", "rebuild"));
   console.log("Pinned baseline: " + baseline);
   console.log("Fixture file: " + fixtures);
   console.log(JSON.stringify(report, null, 2));
