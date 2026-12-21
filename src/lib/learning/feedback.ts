@@ -12,6 +12,8 @@
  */
 
 import { db } from "@/lib/db";
+import { gradeVote, type Grade } from "../ai/ensemble-performance";
+import { verifiedPredictionGrade, verifiedRawForecast, verifiedParlayGrade } from "./result-validation";
 import { fitPlatt, fitIsotonic, brierScore, type PlattParams, type IsotonicFit } from "./calibration";
 import { kelly as kellyStake } from "./kelly";
 import { computeClvForDate } from "./clv";
@@ -219,53 +221,6 @@ export function evaluatePrediction(
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// Synthetic result generator (fallback when no live results API is available)
-// ──────────────────────────────────────────────────────────────────────────────
-
-function hashStr(s: string): number {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  return h;
-}
-
-function seededRng(seed: number) {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
-
-/**
- * Generates a plausible final score for a match based on team-name hashing.
- * Same match always produces the same synthetic result — consistent for eval.
- */
-function generateSyntheticResult(match: { id: string; homeTeam: string; awayTeam: string }): MatchResult {
-  const seed = hashStr(match.id + match.homeTeam + match.awayTeam);
-  const rng = seededRng(seed);
-  // Bias home slightly
-  const homeStr = (hashStr(match.homeTeam) % 100) / 100 + 0.1;
-  const awayStr = (hashStr(match.awayTeam) % 100) / 100;
-  const diff = homeStr - awayStr;
-  // Goals — Poisson-ish
-  const homeGoals = Math.max(0, Math.round(1.3 + diff * 1.5 + (rng() - 0.5) * 2));
-  const awayGoals = Math.max(0, Math.round(1.1 - diff * 1.5 + (rng() - 0.5) * 2));
-  // Half-time — roughly half of full-time
-  const htHome = Math.min(homeGoals, Math.max(0, Math.floor(homeGoals / 2 + (rng() - 0.5))));
-  const htAway = Math.min(awayGoals, Math.max(0, Math.floor(awayGoals / 2 + (rng() - 0.5))));
-  const corners = Math.max(0, Math.round(10.5 + (rng() - 0.5) * 6));
-  const cards = Math.max(0, Math.round(4.2 + (rng() - 0.5) * 3));
-  return {
-    homeScore: homeGoals,
-    awayScore: awayGoals,
-    htHomeScore: htHome,
-    htAwayScore: htAway,
-    corners,
-    cards,
-  };
-}
-
-// ──────────────────────────────────────────────────────────────────────────────
 // Main entry
 // ──────────────────────────────────────────────────────────────────────────────
 
@@ -278,6 +233,7 @@ export async function processResultsForDate(dateStr: string): Promise<{
   matchesProcessed: number;
   predictionsEvaluated: number;
   sourcesUpdated: number;
+  unresolved: number;
 }> {
   // Fetch real results from ESPN for this date
   const { fetchEspnResults } = await import("@/lib/scrapers/espn");
@@ -299,10 +255,12 @@ export async function processResultsForDate(dateStr: string): Promise<{
       // finished matches get their DB status + scores self-healed so the
       // dashboard reflects reality on the next page load.
     },
-    include: { predictions: true, rawPredictions: true },
+    include: { predictions: true, rawPredictions: {include:{source:{select:{name:true}}}} },
   });
 
   let predictionsEvaluated = 0;
+  let matchesProcessed = 0;
+  const now=new Date();
   const sourceUpdates = new Map<string, { total: number; correct: number }>();
 
   // ── ML calibration & staking collections ──────────────────────────────────
@@ -331,7 +289,9 @@ export async function processResultsForDate(dateStr: string): Promise<{
 
   for (const match of matches) {
     // Look up the real ESPN result for this match
-    const espn = byExternalId.get(match.externalId);
+    const candidate = byExternalId.get(match.externalId);
+    const espn = candidate?.homeTeam===match.homeTeam&&candidate.awayTeam===match.awayTeam?candidate:undefined;
+    if(+match.kickoffUtc>=+now)continue;
     let result: MatchResult;
 
     // ── ESPN is the source of truth for match status & scores ───────────────
@@ -342,7 +302,7 @@ export async function processResultsForDate(dateStr: string): Promise<{
     //   (a) predictions get evaluated against the REAL final result
     //   (b) the dashboard reflects the correct status + FT score on the
     //       next page load, even if no one was watching when it finished
-    if (espn && espn.status === "finished" && espn.homeScore !== null && espn.awayScore !== null) {
+    if (espn && espn.status === "finished" && Number.isSafeInteger(espn.homeScore) && Number.isSafeInteger(espn.awayScore) && espn.homeScore !== null && espn.awayScore !== null && espn.homeScore>=0 && espn.awayScore>=0) {
       // ESPN confirms the match is finished with real scores.
       // Self-heal the DB row if it's stale (different status or scores).
       const dbNeedsHeal =
@@ -384,19 +344,8 @@ export async function processResultsForDate(dateStr: string): Promise<{
           data: { status: espn.status, resultProcessed: true },
         });
       }
+      matchesProcessed++;
       continue;
-    } else if (match.homeScore !== null && match.awayScore !== null && match.status === "finished") {
-      // Fallback: DB already has a confirmed finished result (e.g., set
-      // manually) and ESPN didn't return anything for this match. Use the
-      // DB values so we don't block the feedback loop on ESPN outages.
-      result = {
-        homeScore: match.homeScore,
-        awayScore: match.awayScore,
-        htHomeScore: match.htHomeScore ?? undefined,
-        htAwayScore: match.htAwayScore ?? undefined,
-        corners: match.corners ?? undefined,
-        cards: match.cards ?? undefined,
-      };
     } else {
       // ESPN says scheduled/live, or ESPN didn't return a result and the
       // DB doesn't have a confirmed finished score. Skip — will retry on
@@ -417,12 +366,8 @@ export async function processResultsForDate(dateStr: string): Promise<{
       if (p.coverage === "stub") {
         continue;
       }
-      const correct = evaluatePrediction(
-        { market: p.market, selection: p.selection },
-        result,
-        match.homeTeam,
-        match.awayTeam
-      );
+      const grade=verifiedPredictionGrade(p,{...match,...result,status:"finished",resultProcessed:true},now);
+      const correct=grade==="won"?true:grade==="lost"?false:null;
       // correct === null means "skip — no source data" (e.g. corners/cards
       // when ESPN doesn't expose them). Don't mark the prediction as
       // incorrect — mark it evaluated but skip Brier / Kelly samples.
@@ -455,9 +400,10 @@ export async function processResultsForDate(dateStr: string): Promise<{
     // ONLY drive per-market calibration (no weight update — those markets are
     // too sparse for a reliable accuracy signal).
     for (const rp of match.rawPredictions) {
-      if (rp.evaluated) continue;
+      if (rp.evaluated || !verifiedRawForecast(rp,match.kickoffUtc,now)) continue;
       // Parse the payload ONCE — used by both 1X2 and per-market paths.
       type PayloadShape = {
+        ou15?: "over"|"under"; ou35?: "over"|"under";
         probabilities?: {
           home?: number; draw?: number; away?: number;
           bttsYes?: number; over25?: number; under25?: number;
@@ -542,12 +488,9 @@ export async function processResultsForDate(dateStr: string): Promise<{
       }
 
       // ── A6: OU15 per-(source, market) sample collection ──────────────────
-      if (rp.predictedOU25 && probs?.over15 !== undefined) {
-        // We don't have a `predictedOU15` column — derive from OU25 pick.
-        // The source's OU15 pick is the same direction as OU25 (both over or
-        // both under) since the line is lower/higher but the directional
-        // signal is the same. Only collect when over15 is provided.
-        const ou15Pick = rp.predictedOU25; // same direction
+      if (parsedPayload?.ou15 && probs?.over15 !== undefined) {
+        // Use the source's actual OU15 selection from the captured payload.
+        const ou15Pick = parsedPayload.ou15;
         const correct = evaluateOu(result, 1.5, ou15Pick);
         const pred = ou15Pick === "over" ? probs.over15 : 1 - probs.over15;
         if (pred > 0 && pred < 1) {
@@ -559,8 +502,8 @@ export async function processResultsForDate(dateStr: string): Promise<{
       }
 
       // ── A6: OU35 per-(source, market) sample collection ──────────────────
-      if (rp.predictedOU25 && probs?.over35 !== undefined) {
-        const ou35Pick = rp.predictedOU25; // same direction
+      if (parsedPayload?.ou35 && probs?.over35 !== undefined) {
+        const ou35Pick = parsedPayload.ou35;
         const correct = evaluateOu(result, 3.5, ou35Pick);
         const pred = ou35Pick === "over" ? probs.over35 : 1 - probs.over35;
         if (pred > 0 && pred < 1) {
@@ -608,6 +551,7 @@ export async function processResultsForDate(dateStr: string): Promise<{
       where: { id: match.id },
       data: { resultProcessed: true, status: "finished" },
     });
+    matchesProcessed++;
   }
 
   // Update source accuracy, weights, Platt calibration params, AND rolling
@@ -865,68 +809,18 @@ export async function processResultsForDate(dateStr: string): Promise<{
       market: string;
       selection: string;
     }>;
-    // Need to check each leg's prediction result
-    let allWon = true;
-    let anyLost = false;
-    let pendingLegs = 0;
-    let legsWon = 0;
-    let legsVoid = 0;
-    for (const leg of legs) {
-      const legMatch = await db.match.findUnique({ where: { id: leg.matchId } });
-      // ── Don't settle a parlay until ALL legs have final scores ──────────
-      // If any leg's match hasn't finished yet, leave the parlay
-      // `evaluated: false` so we retry on the next pipeline run.
-      // Previously this code marked the parlay as `evaluated: true, won: false`
-      // on the first partial pass, which (a) was wrong (could still win) and
-      // (b) never got re-evaluated once the remaining legs finished.
-      if (!legMatch || legMatch.homeScore === null || legMatch.awayScore === null) {
-        pendingLegs++;
-        continue;
-      }
-      // Void detection — postponed / abandoned matches get status "postponed"
-      // or "abandoned". We treat these legs as void (refunded), not losses.
-      if (legMatch.status === "postponed" || legMatch.status === "abandoned" || legMatch.status === "void") {
-        legsVoid++;
-        continue;
-      }
-      const r: MatchResult = {
-        homeScore: legMatch.homeScore,
-        awayScore: legMatch.awayScore,
-        htHomeScore: legMatch.htHomeScore ?? undefined,
-        htAwayScore: legMatch.htAwayScore ?? undefined,
-        corners: legMatch.corners ?? undefined,
-        cards: legMatch.cards ?? undefined,
-      };
-      const won = evaluatePrediction(leg, r, legMatch.homeTeam, legMatch.awayTeam);
-      // won === null means "skip — no source data" (e.g. corners/cards when
-      // ESPN doesn't expose them). Treat as void (push) so the parlay can
-      // still settle on its other legs.
-      if (won === null) {
-        legsVoid++;
-        continue;
-      }
-      if (won) {
-        legsWon++;
-      } else {
-        anyLost = true;
-        allWon = false;
-      }
+    if(!Array.isArray(legs)||legs.length===0||new Set(legs.map(l=>l.matchId)).size!==legs.length)continue;
+    const grades:Grade[]=[];
+    for(const leg of legs){
+      const legMatch=await db.match.findUnique({where:{id:leg.matchId}});
+      grades.push(legMatch && +parlay.createdAt<+legMatch.kickoffUtc ? gradeVote(leg,legMatch):"ungraded");
     }
-    // If any leg is still pending (match not finished), skip settlement entirely.
-    // The parlay stays `evaluated: false` and will be retried on the next run
-    // once ESPN posts the final score for the missing match(es).
-    if (pendingLegs > 0 && !anyLost) {
-      // Edge case: if we already KNOW a leg lost, we could mark it lost now.
-      // But to keep semantics simple and audit-friendly, we wait until all
-      // legs are settled so the `won` flag is final, not provisional.
-      continue;
-    }
-    const legsLost = legs.length - legsWon - legsVoid;
-    // A parlay "won" only if ALL non-void legs won AND there was at least one
-    // non-void leg. If all legs voided, the parlay is void (refunded).
-    const parlayWon = legsVoid === legs.length
-      ? false // all-void → treat as void (not won, not lost — ledger will refund)
-      : !anyLost && allWon && legsWon > 0;
+    const verdict=verifiedParlayGrade(grades);
+    if(verdict==="ungraded")continue;
+    const legsWon=grades.filter(g=>g==="won").length;
+    const legsLost=grades.filter(g=>g==="lost").length;
+    const legsVoid=0;
+    const parlayWon=verdict==="won";
     await db.parlay.update({
       where: { id: parlay.id },
       data: { evaluated: true, won: parlayWon },
@@ -1038,7 +932,8 @@ export async function processResultsForDate(dateStr: string): Promise<{
   await computePerformanceSnapshot(dateStr, brier, kellyRoi, avgClv);
 
   return {
-    matchesProcessed: matches.length,
+    matchesProcessed,
+    unresolved: matches.length-matchesProcessed,
     predictionsEvaluated,
     sourcesUpdated: sourceUpdates.size,
   };

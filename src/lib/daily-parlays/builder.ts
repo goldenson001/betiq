@@ -5,6 +5,7 @@
 import { learnedProbability, type OutcomeModel } from "@/lib/learning/outcome-model";
 import { crossCheck, type LegCheck, type NewsPicks } from "./cross-check";
 import { quotedMarket } from "./quoted-market";
+import { gradeVote } from "../ai/ensemble-performance";
 
 export type DPMatch = {
   id: string;
@@ -14,6 +15,7 @@ export type DPMatch = {
   homeTeam: string;
   awayTeam: string;
   status: string;
+  resultProcessed?: boolean;
   homeScore: number | null;
   awayScore: number | null;
   oddsJson: string | null;
@@ -63,13 +65,8 @@ export type DPParlay = {
 const r2 = (x: number) => Math.round(x * 100) / 100;
 
 function outcome(leg: { market: string; selection: string }, m: DPMatch): "won" | "lost" | "pending" {
-  if (m.status !== "finished" || m.homeScore === null || m.awayScore === null) return "pending";
-  const h = m.homeScore, a = m.awayScore;
-  const res = h > a ? "1" : h === a ? "X" : "2";
-  if (leg.market === "1x2") return leg.selection === res ? "won" : "lost";
-  if (leg.market === "double_chance") return leg.selection.includes(res) ? "won" : "lost";
-  if (leg.market === "ou25") return (h + a > 2.5) === (leg.selection === "over") ? "won" : "lost";
-  return "pending";
+  const grade=gradeVote(leg,m);
+  return grade==="won"||grade==="lost"?grade:"pending";
 }
 
 /** All usable legs for one match (real-priced markets only). */

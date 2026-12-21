@@ -25,7 +25,7 @@ import { validDate } from "@/lib/admin/job-policy";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
 import { fetchEspnResults, type EspnMatchResult } from "@/lib/scrapers/espn";
-import { evaluatePrediction } from "@/lib/learning/feedback";
+import { gradeVote } from "@/lib/ai/ensemble-performance";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -136,7 +136,7 @@ async function run(req: NextRequest) {
 
   for (const m of matches) {
     const espn = byExternalId.get(m.externalId);
-    if (!espn) continue;
+    if (!espn || m.resultProcessed || espn.homeTeam!==m.homeTeam || espn.awayTeam!==m.awayTeam) continue;
     // ── Status regression safety ──────────────────────────────────────────
     // Allow ESPN to "correct" a previously-wrong status. Specifically:
     //   - DB has "finished" but ESPN now says "live"  → revert to live
@@ -150,7 +150,7 @@ async function run(req: NextRequest) {
       // Don't regress from a more-advanced state to scheduled — ESPN is
       // probably returning a stale "pre" payload for a match that has
       // already kicked off.
-      effectiveStatus = m.status;
+      continue;
     }
 
     // Determine if there's anything to update
@@ -235,42 +235,11 @@ async function run(req: NextRequest) {
       const matchStatus = m?.status ?? "scheduled";
       const homeScore = m?.homeScore ?? null;
       const awayScore = m?.awayScore ?? null;
-      const hasScore = homeScore !== null && awayScore !== null;
 
-      // ── Decide the leg only if the match is finished (or postponed/cancelled) ──
-      // For in-play matches, even if the current score would settle the market
-      // (e.g. a 1X2 selection can already be known at 70' if one side is up 5-0),
-      // we still treat the leg as "pending" — the official result only lands at FT.
-      let decided = false;
-      let won: boolean | null = false;
-      if (hasScore && (matchStatus === "finished" || matchStatus === "postponed" || matchStatus === "cancelled")) {
-        decided = true;
-        if (matchStatus === "finished") {
-          const result = evaluatePrediction(
-            { market: leg.market, selection: leg.selection },
-            {
-              homeScore,
-              awayScore,
-              htHomeScore: m?.htHomeScore ?? undefined,
-              htAwayScore: m?.htAwayScore ?? undefined,
-              corners: m?.corners ?? undefined,
-              cards: m?.cards ?? undefined,
-            },
-            m?.homeTeam,
-            m?.awayTeam
-          );
-          // null means "skip — no source data" (e.g. corners/cards when ESPN
-          // doesn't expose them). Treat as undecided so the leg stays pending.
-          if (result === null) {
-            decided = false;
-            won = false;
-          } else {
-            won = result;
-          }
-        } else {
-          won = false; // postponed/cancelled
-        }
-      }
+      // Only processed final results count. A void is not a win/loss.
+      const grade=m?gradeVote(leg,m):"ungraded";
+      const decided=grade==="won"||grade==="lost";
+      const won=grade==="won";
 
       return {
         predictionId: leg.predictionId,
@@ -295,34 +264,7 @@ async function run(req: NextRequest) {
     const allDecided = legsPending === 0 && legs.length > 0;
     const parlayWon = allDecided && !busted;
 
-    // ── Auto-settle parlays in DB when all legs are decided ───────────────
-    // WHY: On serverless deployments (Vercel), the daily feedback cron may
-    // fail or be delayed, leaving parlays stuck at `evaluated: false` even
-    // after all their matches have finished. This makes the dashboard show
-    // "PENDING" forever on parlays that have actually won or lost.
-    //
-    // WHAT: When the live-scores endpoint computes that every leg of a parlay
-    // is decided (match finished with final score), we persist the evaluation
-    // to the DB right here. This way, even if the cron never runs, parlays
-    // settle as soon as ANY user views the dashboard after the matches finish.
-    //
-    // SAFETY: Only updates parlays that are still `evaluated: false`. Already-
-    // evaluated parlays are left untouched (idempotent). We don't run the full
-    // feedback loop (source weight updates, Brier, CLV, etc.) here — that's
-    // still the cron's job. We just mark the parlay's won/lost flag so the UI
-    // reflects reality.
-    if (refresh && allDecided && !p.evaluated) {
-      try {
-        await db.parlay.update({
-          where: { id: p.id },
-          data: { evaluated: true, won: parlayWon },
-        });
-      } catch (err) {
-        // Non-fatal — log and continue. The live status is still returned to
-        // the UI even if the DB write fails.
-        console.error(`[scores/live] Failed to auto-settle parlay ${p.id}:`, err);
-      }
-    }
+    // Settlement writes belong to the authenticated daily feedback job only.
 
     parlayViews.push({
       id: p.id,

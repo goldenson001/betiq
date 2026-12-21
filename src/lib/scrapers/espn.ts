@@ -20,6 +20,7 @@
 import type { ScrapedMatchData, ScrapeResult, RawSourcePrediction, NormalizedMatch } from "@/lib/types";
 import { fetchWithRotation } from "./http";
 import { americanToDecimal } from "./espn-prices";
+import { parseFootballScore } from "./espn-result-policy";
 import { validPrice } from "./free-data-policy";
 import { discoverGlobalEvents, type LeagueSpec } from "./global-coverage";
 import { normalizeTeam, makeExternalId } from "./normalize";
@@ -994,113 +995,9 @@ export async function fetchEspnResults(
       const awayTeam = normalizeTeam(awayC?.team?.displayName ?? "");
       if (!homeTeam || !awayTeam) continue;
 
-      // ── Robust score parsing ──────────────────────────────────────────────
-      // ESPN returns score as a STRING in most responses ("0", "1", "2"...),
-      // but in some edge cases (e.g. in-progress matches with no score yet)
-      // it can be undefined, null, or empty. Older code used a truthy check
-      // (`homeC?.score ? parseInt(...) : null`), which is INCORRECT for the
-      // string "0" because "0" is truthy (good) — but if ESPN ever returns a
-      // numeric 0, JS would treat it as falsy (bug). Use explicit null/empty
-      // checks so both "0" (string) and 0 (number) are parsed correctly.
-      const homeScoreRaw = homeC?.score;
-      const awayScoreRaw = awayC?.score;
-      const parseScore = (raw: unknown): number | null => {
-        if (raw === null || raw === undefined || raw === "") return null;
-        const n = typeof raw === "number" ? raw : parseInt(String(raw), 10);
-        return Number.isFinite(n) ? n : null;
-      };
-      const homeScore = parseScore(homeScoreRaw);
-      const awayScore = parseScore(awayScoreRaw);
-
-      // ── Status mapping (fixed for in-progress matches showing as FT) ──────
-      // ESPN's `status.type.state` is the canonical signal:
-      //   "pre"  = scheduled (not started)
-      //   "in"   = in progress (live — including HT, extra time, penalties)
-      //   "post" = finished (full-time, including any extra time/penalties)
-      //
-      // `status.type.completed` is a separate boolean that ESPN sometimes
-      // flips to `true` prematurely during in-progress matches (known ESPN
-      // quirk — particularly during the brief window between full-time and
-      // the start of extra time in knockout games). The old code used
-      //   `else if (state === "post" || completed) status = "finished"`
-      // which would mark in-progress matches as "finished" whenever
-      // `completed === true` (even with state="in"). This caused the UI to
-      // show "FT 0-0" while the match was still being played.
-      //
-      // Fix: "live" wins over "finished" — if state === "in", the match is
-      // live regardless of what `completed` says. Only set "finished" when
-      // state === "post" (or state is unknown but completed is true AND
-      // we're definitely not in-play).
-      const state = comp.status?.type?.state; // "pre" | "in" | "post"
-      const completed = comp.status?.type?.completed ?? false;
-      let status: EspnMatchResult["status"] = "scheduled";
-      if (state === "in") {
-        status = "live";
-      } else if (state === "post") {
-        status = "finished";
-      } else if (state === "pre") {
-        status = "scheduled";
-      } else if (completed) {
-        // Unknown state but completed flag is set — treat as finished only
-        // when we didn't already classify as live above. (Safety fallback
-        // for unusual ESPN payloads.)
-        status = "finished";
-      }
-      // Explicit overrides for postponed / cancelled (these come through as
-      // status.type.name and override any state-based classification).
-      if (comp.status?.type?.name === "postponed") status = "postponed";
-      if (comp.status?.type?.name === "cancelled") status = "cancelled";
-
-      // Half-time score — ESPN exposes this via competition.status if available
-      // (often null; we'll fall back to null when not present)
-      let htHomeScore: number | null = null;
-      let htAwayScore: number | null = null;
-      // Some ESPN payloads include period scores in competition.competitors[i].linescores
-      // (array of per-period scores). We treat linescores[0] as half-time when present.
-      const homeLinescores = (homeC as { linescores?: string[] }).linescores;
-      const awayLinescores = (awayC as { linescores?: string[] }).linescores;
-      if (homeLinescores && homeLinescores.length >= 1) {
-        const v = parseInt(homeLinescores[0], 10);
-        if (!Number.isNaN(v)) htHomeScore = v;
-      }
-      if (awayLinescores && awayLinescores.length >= 1) {
-        const v = parseInt(awayLinescores[0], 10);
-        if (!Number.isNaN(v)) htAwayScore = v;
-      }
-
-      // ── Pre-match score guard ─────────────────────────────────────────────
-      // ESPN's scoreboard returns competitor.score = "0" for BOTH sides of
-      // pre-match (state === "pre") matches — this is ESPN's placeholder for
-      // "no score yet", not an actual 0-0 result. If we pass it through as a
-      // numeric 0, the live-scores endpoint will write homeScore=0/awayScore=0
-      // to the DB for scheduled matches, and the UI will render a "0-0"
-      // fulltime-style box on matches that haven't kicked off.
-      //
-      // Fix: only trust ESPN's score values when the match is actually in
-      // play (state === "in") or finished (state === "post"). For pre-match
-      // and any unusual unknown state, force scores to null.
-      const isScoreable = status === "live" || status === "finished";
-      const finalHomeScore = isScoreable ? homeScore : null;
-      const finalAwayScore = isScoreable ? awayScore : null;
-      const finalHtHomeScore = isScoreable ? htHomeScore : null;
-      const finalHtAwayScore = isScoreable ? htAwayScore : null;
-
-      results.push({
-        externalId: makeExternalId(targetDate, homeTeam, awayTeam),
-        homeTeam,
-        awayTeam,
-        homeScore:
-          finalHomeScore === null || Number.isNaN(finalHomeScore as number)
-            ? null
-            : finalHomeScore,
-        awayScore:
-          finalAwayScore === null || Number.isNaN(finalAwayScore as number)
-            ? null
-            : finalAwayScore,
-        htHomeScore: finalHtHomeScore,
-        htAwayScore: finalHtAwayScore,
-        status,
-      });
+      const score = parseFootballScore(comp.status?.type ?? event.status?.type, homeC?.score, awayC?.score,
+        (homeC as {linescores?:unknown}).linescores,(awayC as {linescores?:unknown}).linescores);
+      results.push({externalId:makeExternalId(targetDate,homeTeam,awayTeam),homeTeam,awayTeam,...score});
   }
 
   return results;

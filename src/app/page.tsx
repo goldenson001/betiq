@@ -652,7 +652,7 @@ export default function Home() {
                 if (liveRefreshEnabled) {
                   toast.info("Live auto-refresh paused");
                 } else {
-                  toast.success("Live auto-refresh resumed — scores will update every 30s");
+                  toast.success("Score display refresh resumed");
                 }
               }}
               className={
@@ -663,7 +663,7 @@ export default function Home() {
               }
               title={
                 liveRefreshEnabled
-                  ? `Live auto-refresh ON — polls ESPN every 30s. Last update: ${
+                  ? `Score display refresh ON — ${isOwner ? "requests provider updates" : "reads stored results"} every 30s. Last checked: ${
                       lastLiveUpdate ? lastLiveUpdate.toLocaleTimeString() : "never"
                     }`
                   : "Live auto-refresh OFF — click to resume"
@@ -675,7 +675,7 @@ export default function Home() {
                 <Radio className={"h-3.5 w-3.5 " + (liveRefreshEnabled ? "animate-pulse" : "")} />
               )}
               <span className="hidden md:inline">
-                {liveRefreshEnabled ? "Live" : "Paused"}
+                {liveRefreshEnabled ? "Scores" : "Paused"}
               </span>
               {liveRefreshEnabled && liveData && liveData.counts.live > 0 && (
                 <Badge
