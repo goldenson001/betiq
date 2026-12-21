@@ -2,7 +2,8 @@
 import { useEffect, useState } from "react";
 import { windrawwinLinks } from "@/lib/dashboard/windrawwin-links";
 import type { summarizeHistory } from "@/lib/prediction/match-history";
-type History = ReturnType<typeof summarizeHistory> & {source:string};
+import type { loadOpenFootballHistory } from "@/lib/scrapers/openfootball-history";
+type History = ReturnType<typeof summarizeHistory> & {source:string;archive?:Awaited<ReturnType<typeof loadOpenFootballHistory>>};
 export function MatchResearch({id,home,away,date}:{id:string;home:string;away:string;date:string}) {
   const [history,setHistory] = useState<History|null>(null);
   const [failed,setFailed] = useState(false);
@@ -30,6 +31,30 @@ export function MatchResearch({id,home,away,date}:{id:string;home:string;away:st
       </div>
       {history.meetings.length>0 && <div className="space-y-1"><h4 className="text-xs font-medium">Previous meetings in BetIQ</h4>{history.meetings.map(m=><div key={m.date+m.homeTeam+m.awayTeam} className="grid grid-cols-[auto_1fr_auto_1fr] gap-2 text-xs items-center"><span className="text-muted-foreground">{m.date.slice(0,10)}</span><span className="text-right">{m.homeTeam}</span><strong>{m.homeScore}–{m.awayScore}</strong><span>{m.awayTeam}</span></div>)}</div>}
     </> : <div className="text-xs text-muted-foreground">{failed?"Stored history unavailable":"Loading stored history…"}</div>}
+    {history?.archive && <div className="border-t pt-3 space-y-2">
+      <h4 className="text-xs font-semibold">OpenFootball · historical results</h4>
+      <p className="text-xs text-muted-foreground">Separate archive sample, same competition before match day. Not used to change predictions. Corners and cards are not provided by this archive.</p>
+      {history.archive.status==="available" ? <>
+        <p className="text-xs text-muted-foreground">Loaded seasons: {history.archive.seasons.join(", ")}</p>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {[[home+" at home",history.archive.home],[away+" away",history.archive.away],["H2H ("+home+")",history.archive.h2h]].map(([label,raw])=>{
+            const stat=raw as History["home"];
+            return <div key={String(label)} className="rounded border p-2 text-xs space-y-1">
+              <div className="font-medium">{String(label)}</div>
+              <div>{stat.n} matches</div>
+              {stat.n>0 ? <><div>W {stat.wins} · D {stat.draws} · L {stat.losses}</div><div>BTTS {stat.btts}/{stat.n} · O2.5 {stat.over25}/{stat.n}</div><div>Avg goals {stat.averageGoals?.toFixed(2)}</div></> : <div className="text-muted-foreground">No matching archive results</div>}
+            </div>;
+          })}
+        </div>
+        {history.archive.extra.n>0 && <div className="text-xs space-y-1">
+          <div>H2H O1.5 {history.archive.extra.over15}/{history.archive.extra.n} · O3.5 {history.archive.extra.over35}/{history.archive.extra.n}</div>
+          <div>BTTS + O2.5 {history.archive.extra.bttsOver25}/{history.archive.extra.n} · {home} win + BTTS {history.archive.extra.homeWinBtts}/{history.archive.extra.n}</div>
+          <div>HT O0.5 {history.archive.extra.htN?history.archive.extra.htOver05+"/"+history.archive.extra.htN:"N/A"} · HT O1.5 {history.archive.extra.htN?history.archive.extra.htOver15+"/"+history.archive.extra.htN:"N/A"}</div>
+          {history.archive.meetings.map(m=><div key={m.date+m.homeTeam+m.awayTeam} className="rounded border p-2">{m.date.slice(0,10)} · {m.homeTeam} {m.homeScore}–{m.awayScore} {m.awayTeam} {m.htHome!==null&&m.htAway!==null?"(HT "+m.htHome+"–"+m.htAway+")":""}</div>)}
+        </div>}
+      </> : <p className="text-xs text-muted-foreground">{history.archive.status==="unsupported"?"No mapped archive league; other research sources remain available.":"Archive temporarily unavailable."}</p>}
+      <a href="https://github.com/openfootball/football.json" target="_blank" rel="noopener noreferrer" className="text-xs underline">Source: OpenFootball (CC0)</a>
+    </div>}
     <div className="border-t pt-3 space-y-2">
       <h4 className="text-xs font-semibold">WinDrawWin · external research</h4>
       <p className="text-xs text-muted-foreground">Open the provider's original match preview and statistics. The fixture search may return several dates; confirm the correct fixture. External stats and tips are not imported into BetIQ's prediction model.</p>
