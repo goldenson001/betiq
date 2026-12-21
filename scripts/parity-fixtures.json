@@ -1,0 +1,155 @@
+[
+  {
+    "matchId": "home-favorite",
+    "homeTeam": "Sample Home",
+    "awayTeam": "Sample Away",
+    "homeForm": "WWDWW",
+    "awayForm": "LLDWL",
+    "marketOdds": {
+      "home": 1.55,
+      "draw": 4.1,
+      "away": 6.2,
+      "over25": 1.72,
+      "under25": 2.2
+    },
+    "rawPredictions": [
+      {
+        "sourceId": "test-a",
+        "sourceName": "fixture-a",
+        "weight": 1,
+        "prediction": {
+          "1x2": "1",
+          "probabilities": {
+            "home": 0.62,
+            "draw": 0.23,
+            "away": 0.15
+          },
+          "raw": {}
+        }
+      }
+    ]
+  },
+  {
+    "matchId": "away-favorite",
+    "homeTeam": "Sample Home",
+    "awayTeam": "Sample Away",
+    "homeForm": "LDLLW",
+    "awayForm": "WWDWW",
+    "marketOdds": {
+      "home": 5.4,
+      "draw": 3.9,
+      "away": 1.65,
+      "over25": 2.1,
+      "under25": 1.8
+    },
+    "rawPredictions": [
+      {
+        "sourceId": "test-a",
+        "sourceName": "fixture-a",
+        "weight": 1,
+        "prediction": {
+          "1x2": "2",
+          "probabilities": {
+            "home": 0.17,
+            "draw": 0.25,
+            "away": 0.58
+          },
+          "raw": {}
+        }
+      }
+    ]
+  },
+  {
+    "matchId": "balanced-low-goals",
+    "homeTeam": "Sample Home",
+    "awayTeam": "Sample Away",
+    "homeForm": "DDWLD",
+    "awayForm": "DDLWD",
+    "marketOdds": {
+      "home": 2.75,
+      "draw": 2.9,
+      "away": 2.85,
+      "over25": 3.1,
+      "under25": 1.42
+    },
+    "rawPredictions": [
+      {
+        "sourceId": "test-a",
+        "sourceName": "fixture-a",
+        "weight": 1,
+        "prediction": {
+          "1x2": "X",
+          "probabilities": {
+            "home": 0.32,
+            "draw": 0.36,
+            "away": 0.32
+          },
+          "raw": {}
+        }
+      }
+    ]
+  },
+  {
+    "matchId": "disagreement",
+    "homeTeam": "Sample Home",
+    "awayTeam": "Sample Away",
+    "homeForm": "WWLWD",
+    "awayForm": "WDWLW",
+    "marketOdds": {
+      "home": 2.2,
+      "draw": 3.5,
+      "away": 3.25
+    },
+    "rawPredictions": [
+      {
+        "sourceId": "test-a",
+        "sourceName": "fixture-a",
+        "weight": 1,
+        "prediction": {
+          "1x2": "1",
+          "probabilities": {
+            "home": 0.55,
+            "draw": 0.22,
+            "away": 0.23
+          },
+          "raw": {}
+        }
+      },
+      {
+        "sourceId": "test-b",
+        "sourceName": "fixture-b",
+        "weight": 1,
+        "prediction": {
+          "1x2": "2",
+          "probabilities": {
+            "home": 0.25,
+            "draw": 0.25,
+            "away": 0.5
+          },
+          "raw": {}
+        }
+      }
+    ]
+  },
+  {
+    "matchId": "missing-prices",
+    "homeTeam": "Sample Home",
+    "awayTeam": "Sample Away",
+    "rawPredictions": [
+      {
+        "sourceId": "test-a",
+        "sourceName": "fixture-a",
+        "weight": 1,
+        "prediction": {
+          "1x2": "1",
+          "probabilities": {
+            "home": 0.44,
+            "draw": 0.29,
+            "away": 0.27
+          },
+          "raw": {}
+        }
+      }
+    ]
+  }
+]

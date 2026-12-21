@@ -15,12 +15,15 @@ export async function refreshStatisticalReviews(day:string){
    oddsJson:true,bestBookOddsJson:true,h2hJson:true,createdAt:true,league:{select:{name:true}},
    predictions:{select:{market:true,selection:true,probability:true,coverage:true}},
    rawPredictions:{where:{source:{name:"espn"}},orderBy:{createdAt:"asc"},select:{payloadJson:true},take:1}}})).kept;
+ const keys=matches.flatMap(m=>STAT_MODELS.map(model=>reviewKey(model,m.id)));
+ const existing=new Set((keys.length?await db.modelState.findMany({where:{key:{in:keys}},select:{key:true}}):[]).map(row=>row.key));
  let stored=0;
  for(const match of matches){
   for(const review of statisticalReviews(match,match.rawPredictions[0]?.payloadJson??null,new Date())){
    if(+match.kickoffUtc<=Date.now())continue;
    const key=reviewKey(review.model,match.id);
-   try{await db.modelState.create({data:{key,value:Date.parse(review.generatedAt),notes:JSON.stringify(review)}});stored++;}
+   if(existing.has(key))continue;
+   try{await db.modelState.create({data:{key,value:Date.parse(review.generatedAt),notes:JSON.stringify(review)}});existing.add(key);stored++;}
    catch(e){if((e as {code?:string}).code!=="P2002")throw e;}
   }
  }
