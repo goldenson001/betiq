@@ -184,13 +184,13 @@ function extractBestBookOddsFromRaw(
   ];
 
   for (const rp of rawPredictions) {
-    let payload: { odds?: Record<string, number | undefined>; raw?: { source?: string; bookCount?: number } };
+    let payload: { odds?: Record<string, number | undefined>; raw?: { source?: string; bookCount?: number; observedOddsV2?: boolean } };
     try {
       payload = JSON.parse(rp.payloadJson) as typeof payload;
     } catch {
       continue;
     }
-    if (!payload?.odds) continue;
+    if (!payload?.odds || payload.raw?.observedOddsV2 !== true) continue;
     const sourceName = rp.source.name;
     const isOddsApi = payload.raw?.source === "the_odds_api";
     const bookLabel = isOddsApi ? "the-odds-api (best of 10+ books)" : sourceName;

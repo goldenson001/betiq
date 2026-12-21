@@ -27,6 +27,7 @@
 
 import type { ScrapeResult, ScrapedMatchData } from "@/lib/types";
 import { emptyScrapeResult } from "./base";
+import { validPrice } from "./free-data-policy";
 import { normalizeTeam, makeExternalId } from "./normalize";
 
 const SOURCE = "football_data";
@@ -71,7 +72,7 @@ interface FdCompetitionMatchesResponse {
  */
 export async function scrapeFootballData(targetDate?: string): Promise<ScrapeResult> {
   const startedAt = new Date();
-  const token = process.env.FOOTBALL_DATA_API_TOKEN;
+  const token = process.env.ENABLE_FREE_FOOTBALL_DATA === "1" ? process.env.FOOTBALL_DATA_API_TOKEN : undefined;
   if (!token) {
     return emptyScrapeResult(
       SOURCE,
@@ -129,12 +130,12 @@ export async function scrapeFootballData(targetDate?: string): Promise<ScrapeRes
         const awayNorm = normalizeTeam(m.awayTeam.name);
         const externalId = makeExternalId(date, homeNorm, awayNorm);
 
-        // Derive 1X2 pick from odds if available (paid tier), else from score
+        // Derive a forecast only from a complete observed market, never the final score.
         let pick1X2: "1" | "X" | "2" | undefined;
         let odds: { home?: number; draw?: number; away?: number } | undefined;
         let probabilities: { home?: number; draw?: number; away?: number } | undefined;
 
-        if (m.odds && m.odds.length > 0 && m.odds[0].homeWin) {
+        if (m.odds && m.odds.length > 0 && [m.odds[0].homeWin, m.odds[0].draw, m.odds[0].awayWin].every(validPrice)) {
           // Paid tier: real bookmaker odds available
           const o = m.odds[0];
           odds = {
@@ -155,11 +156,6 @@ export async function scrapeFootballData(targetDate?: string): Promise<ScrapeRes
           // Pick = highest implied probability
           const maxOutcome = probabilitiesMax(probabilities);
           pick1X2 = maxOutcome === "home" ? "1" : maxOutcome === "away" ? "2" : "X";
-        } else if (m.status === "FINISHED" && m.score?.fullTime) {
-          // Post-match: derive pick from final score (for backtesting/historical)
-          const h = m.score.fullTime.home ?? 0;
-          const a = m.score.fullTime.away ?? 0;
-          pick1X2 = h > a ? "1" : h === a ? "X" : "2";
         }
 
         matches.push({

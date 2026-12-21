@@ -72,7 +72,7 @@ export async function GET() {
           weight: s.weight,
           lastScrapedAt: s.lastScrapedAt,
           lastStatus: lastLog?.status ?? "never",
-          lastError: lastLog?.error ? lastLog.error.slice(0, 200) : null,
+          lastError: lastLog?.error ? "Provider request failed" : null,
           lastMatchesFound: lastLog?.matchesFound ?? 0,
           recentSuccessRate: Math.round(recentSuccessRate * 100),
           recentSamples: recentLogs.length,
@@ -92,9 +92,9 @@ export async function GET() {
       healthySources,
       sources: sourcesWithHealth,
     });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { ok: false, error: String(err) },
+      { ok: false, error: "Source status unavailable" },
       { status: 500 }
     );
   }

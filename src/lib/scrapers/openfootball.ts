@@ -196,8 +196,6 @@ export async function scrapeOpenFootball(targetDate?: string): Promise<ScrapeRes
       });
 
       // Score (present for finished matches; empty object for unscheduled)
-      const ftHome = m.score?.ft?.[0];
-      const ftAway = m.score?.ft?.[1];
       const htHome = m.score?.ht?.[0];
       const htAway = m.score?.ht?.[1];
 
@@ -222,12 +220,6 @@ export async function scrapeOpenFootball(targetDate?: string): Promise<ScrapeRes
             round: m.round,
             score: m.score ?? null,
           },
-          // When the match is finished, store the score in correctScore so the
-          // orchestrator's `predictedScore` field reflects the actual result
-          // (used by backfill scripts to mark matches as finished).
-          ...(ftHome !== undefined && ftAway !== undefined
-            ? { correctScore: `${ftHome}-${ftAway}` }
-            : {}),
         },
       });
     }

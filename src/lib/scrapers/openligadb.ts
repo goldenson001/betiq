@@ -212,12 +212,8 @@ export async function scrapeOpenLigaDb(targetDate?: string): Promise<ScrapeResul
             matchId: m.matchID,
             matchday: m.group?.groupOrderID,
             stadium: m.location?.locationStadium ?? null,
+            score: ftHome !== undefined && ftAway !== undefined ? { home: ftHome, away: ftAway } : null,
           },
-          // For finished matches, include the score so the orchestrator can
-          // update Match.homeScore/awayScore when backfilling.
-          ...(ftHome !== undefined && ftAway !== undefined
-            ? { correctScore: `${ftHome}-${ftAway}` }
-            : {}),
         },
       });
 

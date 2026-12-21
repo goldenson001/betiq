@@ -19,6 +19,7 @@
 
 import type { ScrapedMatchData, ScrapeResult, RawSourcePrediction, NormalizedMatch } from "@/lib/types";
 import { fetchWithRotation } from "./http";
+import { validPrice } from "./free-data-policy";
 import { normalizeTeam, makeExternalId } from "./normalize";
 import { brusselsDateString, brusselsKickoffTime } from "@/lib/time/brussels";
 
@@ -680,11 +681,11 @@ function buildPredictionFromEvent(
     : "X";
 
   // ── O/U 2.5 ──────────────────────────────────────────────────────────────
-  const ouLine = odds0?.overUnder ?? 2.5;
+  const ouLine = odds0?.overUnder;
   const overMl = americanToDecimal(odds0?.overOdds);
   const underMl = americanToDecimal(odds0?.underOdds);
   let pOver25: number | null = null;
-  if (overMl && underMl) {
+  if (ouLine === 2.5 && overMl && underMl) {
     const pO = decimalToImpliedProb(overMl);
     const pU = decimalToImpliedProb(underMl);
     const sum = pO + pU;
@@ -787,10 +788,14 @@ function buildPredictionFromEvent(
     over35: pOver35,
   };
 
-  // Build decimal odds from probabilities when book odds aren't available
-  const fallbackHomeOdds = homeMl ?? (1 / Math.max(0.05, probabilities.home));
-  const fallbackDrawOdds = drawMl ?? (1 / Math.max(0.05, probabilities.draw));
-  const fallbackAwayOdds = awayMl ?? (1 / Math.max(0.05, probabilities.away));
+  // Missing bookmaker prices remain missing; model probabilities are not prices.
+  const observedOdds: NonNullable<RawSourcePrediction["odds"]> = {};
+  if (homeMl && drawMl && awayMl && [homeMl, drawMl, awayMl].every(validPrice)) {
+    Object.assign(observedOdds, { home: homeMl, draw: drawMl, away: awayMl });
+  }
+  if (ouLine === 2.5 && overMl && underMl && [overMl, underMl].every(validPrice)) {
+    Object.assign(observedOdds, { over25: overMl, under25: underMl });
+  }
 
   const prediction: RawSourcePrediction = {
     "1x2": pick1x2,
@@ -804,13 +809,7 @@ function buildPredictionFromEvent(
     cornersOu,
     cardsOu,
     probabilities,
-    odds: {
-      home: fallbackHomeOdds,
-      draw: fallbackDrawOdds,
-      away: fallbackAwayOdds,
-      over25: overMl ?? (1 / Math.max(0.05, pOver25 ?? 0.55)),
-      under25: underMl ?? (1 / Math.max(0.05, 1 - (pOver25 ?? 0.55))),
-    },
+    odds: Object.keys(observedOdds).length > 0 ? observedOdds : undefined,
     raw: {
       source: SOURCE_NAME,
       eventId: event.id,

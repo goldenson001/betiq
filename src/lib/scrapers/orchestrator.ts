@@ -33,6 +33,7 @@ import { scrapeTheOddsApi } from "./the-odds-api";
 import { scrapeOpenFootball } from "./openfootball";
 import { scrapeOpenLigaDb } from "./openligadb";
 import { dedupeMatches, type DedupeResult } from "./dedupe";
+import { sourceAllowed, forecastAllowed } from "./free-data-policy";
 
 interface SourceDef {
   name: string;
@@ -125,13 +126,13 @@ export async function ensureSources(): Promise<void> {
           displayName: s.displayName,
           url: s.url,
           weight: startingWeight,
-          enabled: true,
+          enabled: sourceAllowed(s.name),
         },
       });
     } else {
       // Bump weights on existing installs for the reliable API-based sources,
       // and re-enable in case it was previously disabled.
-      const updates: { weight?: number; enabled?: boolean } = { enabled: true };
+      const updates: { weight?: number; enabled?: boolean } = { enabled: sourceAllowed(s.name) };
       if (s.name === "espn" && existing.weight < 0.6) updates.weight = 0.7;
       if (s.name === "the_odds_api" && existing.weight < 0.5) updates.weight = 0.6;
       if (s.name === "football_data" && existing.weight < 0.4) updates.weight = 0.5;
@@ -184,12 +185,13 @@ export async function runAllScrapers(
   const force = options?.force === true;
 
   // Run all scrapers in parallel
-  const results = await Promise.allSettled(SOURCES.map((s) => s.scrape(targetDate)));
+  const activeSources = SOURCES.filter((s) => sourceAllowed(s.name));
+  const results = await Promise.allSettled(activeSources.map((s) => s.scrape(targetDate)));
   const scrapeResults: ScrapeResult[] = results.map((r, i) =>
     r.status === "fulfilled"
       ? r.value
       : {
-          source: SOURCES[i].name,
+          source: activeSources[i].name,
           matches: [],
           startedAt,
           finishedAt: new Date(),
@@ -205,7 +207,7 @@ export async function runAllScrapers(
         startedAt: sr.startedAt,
         finishedAt: sr.finishedAt,
         matchesFound: sr.matches.length,
-        predictionsExtracted: sr.matches.length,
+        predictionsExtracted: sr.error ? 0 : sr.matches.filter(item => forecastAllowed(sr.source, item.match.kickoffUtc, sr.finishedAt, item.prediction.raw, !!item.prediction["1x2"])).length,
         status: sr.error ? "failed" : "success",
         error: sr.error,
       },
@@ -231,7 +233,7 @@ export async function runAllScrapers(
 
   for (const sr of fixtureResults) {
     const source = await db.source.findUnique({ where: { name: sr.source } });
-    if (!source) continue;
+    if (!source || sr.error) continue;
     await db.source.update({
       where: { id: source.id },
       data: { lastScrapedAt: new Date() },
@@ -239,6 +241,9 @@ export async function runAllScrapers(
 
     for (const item of sr.matches) {
       const m = item.match;
+      const capturedAt = sr.finishedAt;
+      const eligible = forecastAllowed(sr.source, m.kickoffUtc, capturedAt, item.prediction.raw, !!item.prediction["1x2"]);
+      const observedOdds = eligible && item.prediction.odds ? JSON.stringify(item.prediction.odds) : null;
       const league = await ensureLeague(m.leagueName, m.country);
 
       // Extract H2H + form from ESPN's raw payload (other sources don't have it)
@@ -260,7 +265,7 @@ export async function runAllScrapers(
           awayTeam: m.awayTeam,
           status: "scheduled",
           // Persist bookmaker odds snapshot from ESPN (best-effort)
-          oddsJson: item.prediction.odds ? JSON.stringify(item.prediction.odds) : null,
+          oddsJson: observedOdds,
           // Persist H2H + form from ESPN (only set when present, never overwrite with null)
           h2hJson,
           homeForm,
@@ -270,7 +275,7 @@ export async function runAllScrapers(
           kickoffUtc: m.kickoffUtc,
           kickoffBrussels: m.kickoffBrussels,
           leagueId: league.id,
-          oddsJson: item.prediction.odds ? JSON.stringify(item.prediction.odds) : null,
+          ...(observedOdds ? { oddsJson: observedOdds } : {}),
           // Update H2H + form when ESPN provides fresh data (don't null-out existing)
           ...(h2hJson ? { h2hJson } : {}),
           ...(homeForm ? { homeForm } : {}),
@@ -289,7 +294,8 @@ export async function runAllScrapers(
       // Default (force=false): create-only; skip if exists. Force=true:
       // overwrite payloadJson + predicted1X2/etc., preserving
       // evaluated/correct (legacy behavior, admin-only).
-      const payloadJson = JSON.stringify(item.prediction);
+      if (!eligible) continue;
+      const payloadJson = JSON.stringify({ ...item.prediction, raw: { ...item.prediction.raw, observedOddsV2: !!observedOdds, capturedAt: capturedAt.toISOString() } });
       const existingRaw = await db.rawPrediction.findFirst({
         where: { matchId: match.id, sourceId: source.id },
       });
@@ -334,13 +340,14 @@ export async function runAllScrapers(
 
   for (const sr of predictionOnlyResults) {
     const source = await db.source.findUnique({ where: { name: sr.source } });
-    if (!source) continue;
+    if (!source || sr.error) continue;
     await db.source.update({
       where: { id: source.id },
       data: { lastScrapedAt: new Date() },
     });
 
     for (const item of sr.matches) {
+      if (!forecastAllowed(sr.source, item.match.kickoffUtc, sr.finishedAt, item.prediction.raw, !!item.prediction["1x2"])) continue;
       const matchId = matchIdByExternalId.get(item.match.externalId);
       if (!matchId) continue; // skip — match not in today's ESPN fixtures
 

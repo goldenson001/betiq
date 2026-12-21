@@ -1,22 +1,6 @@
-/**
- * Minimal Gemini API client (Google AI Studio / Gemini Developer API).
- *
- * Needs the env var GEMINI_API_KEY (free key from https://aistudio.google.com/apikey).
- * Optional GEMINI_MODEL to pin a model; by default the "latest Flash" alias is
- * used, falling back to fixed model names if the alias is unavailable.
- *
- * With `search: true` the call is grounded with Google Search, so Gemini can
- * read the latest team news, injuries and line-ups before answering.
- */
+/** Optional Gemini client. Only the explicitly selected free model is called; no grounding or model fallback. */
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta/models";
-// Tried in order. If one is unknown, overloaded (503) or out of quota (429),
-// the next one is used, so a busy model doesn't break the analysis.
-const FALLBACK_MODELS = [
-  "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.6-flash",
-  "gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash",
-];
-
 /** The API key, accepting a few common variable names (Vercel names are case-sensitive). */
 function apiKey(): string | undefined {
   return process.env.GEMINI_API_KEY || process.env.Gemini_api || process.env.GEMINI_API
@@ -24,7 +8,7 @@ function apiKey(): string | undefined {
 }
 
 export function geminiConfigured(): boolean {
-  return !!apiKey();
+  return process.env.ENABLE_FREE_GEMINI === "1" && !!apiKey() && !!process.env.GEMINI_MODEL?.trim();
 }
 
 export type GeminiResult = {
@@ -48,15 +32,16 @@ export async function callGemini(opts: {
   maxOutputTokens?: number;
 }): Promise<GeminiResult> {
   const key = apiKey();
-  if (!key) throw new GeminiError("GEMINI_API_KEY is not set", 503);
-  const models = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL, ...FALLBACK_MODELS] : FALLBACK_MODELS;
+  const configuredModel = process.env.GEMINI_MODEL?.trim();
+  if (!geminiConfigured() || !key || !configuredModel) throw new GeminiError("Free Gemini is not enabled or configured", 503);
+  const models = [configuredModel];
 
   const body: Record<string, unknown> = {
     systemInstruction: { parts: [{ text: opts.system }] },
     contents: [{ role: "user", parts: [{ text: opts.prompt }] }],
     generationConfig: { temperature: opts.temperature ?? 0.3, maxOutputTokens: opts.maxOutputTokens ?? 4096 },
   };
-  if (opts.search) body.tools = [{ google_search: {} }];
+  // Search grounding is disabled under the zero-cost policy.
 
   let lastErr: GeminiError | null = null;
   for (const model of [...new Set(models)]) {
@@ -80,12 +65,12 @@ export async function callGemini(opts: {
       }
       if ([429, 500, 502, 503, 504].includes(res.status)) {
         // Busy or out of quota on this model → try the next one.
-        const t = await res.text();
+        await res.text();
         lastErr = new GeminiError(
           res.status === 429 ? "Gemini daily/minute limit reached — try again later." : "Gemini is busy right now — try again in a few minutes.",
           res.status,
         );
-        console.warn(`[gemini] ${model}: HTTP ${res.status} ${t.slice(0, 120)}`);
+        console.warn(`[gemini] ${model}: HTTP ${res.status}`);
         continue;
       }
       if (!res.ok) {

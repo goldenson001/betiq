@@ -14,7 +14,7 @@
  */
 
 import { db } from "@/lib/db";
-import { callGemini, extractJson, geminiConfigured, GeminiError } from "./gemini";
+import { callGemini, extractJson, geminiConfigured } from "./gemini";
 import { oddsView, impliedProb } from "@/lib/odds/real-odds";
 import { getGeminiModel, lessonsForPrompt } from "./gemini-learning";
 
@@ -63,7 +63,7 @@ export type SitePick = { site: string; winner: "1" | "X" | "2" | null; btts: "ye
 
 const SYSTEM = `You are a careful professional football (soccer) betting analyst.
 You estimate real probabilities; you never promise wins. Be honest about uncertainty.
-Use the data given and, when available, the latest news (injuries, suspensions, line-ups, motivation, rotation, weather).
+Use only the supplied data. You have no live web search. Do not invent injuries, suspensions, line-ups, weather, site picks or sources; mark unavailable evidence as unknown.
 Bookmaker prices are usually well-informed: only disagree with them for a concrete reason.
 Answer ONLY with one JSON object, no other text.`;
 
@@ -291,15 +291,7 @@ export async function analyzeMatch(matchId: string, opts?: { generate?: boolean;
   // Gemini works independently: it never sees the engine's picks, only the
   // match data and its OWN past mistakes (lib/ai/gemini-learning).
   const prompt = buildPrompt(m, lessonsForPrompt(await getGeminiModel()));
-  let res;
-  try {
-    res = await callGemini({ system: SYSTEM, prompt, search: true });
-  } catch (err) {
-    // Busy / out of quota on every model → no point retrying right away.
-    if (err instanceof GeminiError && (err.status === 429 || err.status === 503)) throw err;
-    // Some keys/models don't allow search grounding — try once without it.
-    res = await callGemini({ system: SYSTEM, prompt });
-  }
+  const res = await callGemini({ system: SYSTEM, prompt });
   const raw = extractJson<RawOut>(res.text);
   if (!raw) throw new Error("Gemini reply could not be read");
   const analysis: MatchAnalysis = {
@@ -346,14 +338,7 @@ export async function analyzeBatch(matchIds: string[]): Promise<{ generated: str
   if (todo.length === 0) return { generated: [], skipped };
 
   const prompt = buildBatchPrompt(todo, lessonsForPrompt(await getGeminiModel()));
-  const call = (search: boolean) => callGemini({ system: SYSTEM, prompt, search, maxOutputTokens: 32000, timeoutMs: 110000 });
-  let res;
-  try {
-    res = await call(true);
-  } catch (err) {
-    if (err instanceof GeminiError && (err.status === 429 || err.status === 503)) throw err;
-    res = await call(false);
-  }
+  const res = await callGemini({ system: SYSTEM, prompt, maxOutputTokens: 32000, timeoutMs: 110000 });
   const raw = extractJson<{ matches?: (RawOut & { id?: string })[] }>(res.text);
   if (!raw?.matches?.length) throw new Error("Gemini batch reply could not be read");
 

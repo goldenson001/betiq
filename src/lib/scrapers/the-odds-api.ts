@@ -26,6 +26,7 @@
 
 import type { ScrapeResult, ScrapedMatchData } from "@/lib/types";
 import { emptyScrapeResult } from "./base";
+import { validPrice } from "./free-data-policy";
 import { normalizeTeam, makeExternalId } from "./normalize";
 
 const SOURCE = "the_odds_api";
@@ -68,7 +69,7 @@ type OddsApiResponse = OddsApiEvent[];
  */
 export async function scrapeTheOddsApi(targetDate?: string): Promise<ScrapeResult> {
   const startedAt = new Date();
-  const apiKey = process.env.THE_ODDS_API_KEY;
+  const apiKey = process.env.ENABLE_FREE_ODDS_API === "1" ? process.env.THE_ODDS_API_KEY : undefined;
   if (!apiKey) {
     return emptyScrapeResult(
       SOURCE,
@@ -165,7 +166,7 @@ export async function scrapeTheOddsApi(targetDate?: string): Promise<ScrapeResul
         }
 
         // Fallback: if no odds (rare), skip this match
-        if (bestHome === 0 || bestAway === 0) continue;
+        if (![bestHome, bestDraw, bestAway].every(validPrice)) continue;
 
         // Compute average implied probability across books (best odds = lowest vig)
         // Using best odds gives the "sharpest" market view (closest to true probability)
