@@ -19,5 +19,5 @@ export async function setupPreviewCron() {
   const jobs=await db.$queryRaw<{active:boolean,schedule:string}[]>`SELECT active,schedule FROM cron.job WHERE jobname=${PREVIEW_CRON_NAME}`;
   if(!jobs.some(j=>j.active&&j.schedule===PREVIEW_CRON_EXPRESSION)) throw new Error("Preview schedule not verified");
   await db.modelState.upsert({where:{key:PREVIEW_CRON_STATE},create:{key:PREVIEW_CRON_STATE,value:Date.now(),notes:"scheduled"},update:{value:Date.now(),notes:"scheduled"}});
-  console.log("[preview-cron] Verified active daily job at 03:15 UTC.");
+  console.log("[preview-cron] Verified active job at 03:15 UTC, with a restricted retry at 06:15 UTC.");
 }

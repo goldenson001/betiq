@@ -40,24 +40,55 @@ export function modelPerformance(matches:ResultMatch[],models:string[],reviews:R
   });
 }
 
-type FrozenGroup={id:string;name:string;legs:(Vote&{matchId:string;odds:number})[]};
-export function frozenPerformance(snapshots:unknown[],matches:(ResultMatch&{kickoffUtc:Date|string})[]) {
+type AuditMatch=ResultMatch&{kickoffUtc:Date|string;matchDate?:string};
+type AuditLeg=Vote&{matchId:string;match:string;odds:number;book:string|null;grade:Grade;score:string|null};
+export type FrozenAudit={id:string;name:string;date:string|null;capturedAt:string;combinedOdds:number;grade:Grade;integrity:"verified"|"unverified";legs:AuditLeg[]};
+const object=(x:unknown):Record<string,unknown>|null=>x&&typeof x==="object"&&!Array.isArray(x)?x as Record<string,unknown>:null;
+
+/** Read the original frozen selections and prices, not today's recomputed groups.
+ * Missing, malformed, duplicate or post-kickoff evidence cannot produce a win.
+ */
+export function frozenAudit(snapshots:unknown[],matches:AuditMatch[],now=new Date()):FrozenAudit[] {
   const matchMap=new Map(matches.map(m=>[m.id,m]));
-  const record:Record<string,{name:string;won:number;lost:number;void:number;ungraded:number}>={};
-  for(const entry of snapshots){
-    if(!entry||typeof entry!=="object")continue;
-    const snap=entry as {capturedAt?:string;groups?:FrozenGroup[]};
-    const t=Date.parse(snap.capturedAt??"");
-    if(!Number.isFinite(t)||!Array.isArray(snap.groups))continue;
-    for(const g of snap.groups){
-      if(typeof g.id!=="string"||typeof g.name!=="string"||!Array.isArray(g.legs)||g.legs.length<2||g.legs.length>3||new Set(g.legs.map(l=>l.matchId)).size!==g.legs.length)continue;
-      const grades=g.legs.map(l=>{
+  const output:FrozenAudit[]=[];
+  const seen=new Set<string>();
+  for(const entry of [...snapshots].sort((a,b)=>String(object(a)?.capturedAt??"").localeCompare(String(object(b)?.capturedAt??"")))){
+    const snap=object(entry);
+    if(!snap||typeof snap.capturedAt!=="string"||!Array.isArray(snap.groups))continue;
+    const t=Date.parse(snap.capturedAt);
+    if(!Number.isFinite(t)||t>+now)continue;
+    const date=typeof snap.date==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(snap.date)?snap.date:null;
+    for(const entry of snap.groups){
+      const g=object(entry);
+      if(!g||typeof g.id!=="string"||typeof g.name!=="string"||!Array.isArray(g.legs)||g.legs.length<2||g.legs.length>3)continue;
+      const legs:AuditLeg[]=[];
+      let integrity=true;
+      for(const entry of g.legs){
+        const l=object(entry);
+        if(!l||typeof l.matchId!=="string"||typeof l.market!=="string"||typeof l.selection!=="string"||typeof l.odds!=="number"||!Number.isFinite(l.odds)||l.odds<=1)break;
         const m=matchMap.get(l.matchId);
-        return m&&t<+new Date(m.kickoffUtc)&&Number.isFinite(l.odds)&&l.odds>1?gradeVote(l,m):"ungraded";
-      });
-      const grade=grades.includes("ungraded")?"ungraded":grades.includes("lost")?"lost":grades.every(x=>x==="void")?"void":"won";
-      const r=record[g.id]??={name:g.name,...blank()};r[grade]++;
+        const vote={market:l.market,selection:l.selection};
+        const valid=!!m&&t<+new Date(m.kickoffUtc)&&(!date||!m.matchDate||date===m.matchDate)&&validVotes([vote],expandedOptions(m)).length===1;
+        if(!valid)integrity=false;
+        legs.push({...vote,matchId:l.matchId,match:m?m.homeTeam+" v "+m.awayTeam:"Fixture unavailable",odds:l.odds,
+          book:typeof l.book==="string"?l.book:null,grade:valid?gradeVote(vote,m!):"ungraded",
+          score:valid&&m?.status==="finished"&&m.resultProcessed===true&&count(m.homeScore)&&count(m.awayScore)?m.homeScore+"-"+m.awayScore:null});
+      }
+      if(legs.length!==g.legs.length||new Set(legs.map(l=>l.matchId)).size!==legs.length)continue;
+      const key=(date??snap.capturedAt)+":"+g.id;
+      if(seen.has(key))continue;
+      seen.add(key);
+      const grades=legs.map(l=>l.grade);
+      const grade:Grade=!integrity?"ungraded":grades.includes("lost")?"lost":grades.includes("ungraded")?"ungraded":grades.every(x=>x==="void")?"void":"won";
+      output.push({id:g.id,name:g.name,date,capturedAt:snap.capturedAt,combinedOdds:legs.reduce((p,l)=>p*l.odds,1),grade,integrity:integrity?"verified":"unverified",legs});
     }
+  }
+  return output;
+}
+export function frozenPerformance(snapshots:unknown[],matches:AuditMatch[]) {
+  const record:Record<string,{name:string;won:number;lost:number;void:number;ungraded:number}>={};
+  for(const g of frozenAudit(snapshots,matches)){
+    const r=record[g.id]??={name:g.name,...blank()};r[g.grade]++;
   }
   return Object.values(record);
 }
