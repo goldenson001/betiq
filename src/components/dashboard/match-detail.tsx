@@ -13,6 +13,8 @@ import { Separator } from "@/components/ui/separator";
 import { PredictionRow, type PredictionView } from "./prediction-row";
 import { marketLabel } from "@/lib/dashboard/format";
 import { GeminiAnalysis } from "./gemini-analysis";
+import { MatchResearch } from "./match-research";
+import { MATCH_MARKET_ORDER, unavailableMarketReason } from "@/lib/dashboard/match-markets";
 
 export interface MatchDetailView {
   id: string;
@@ -57,10 +59,7 @@ interface Props {
   onOpenChange: (open: boolean) => void;
 }
 
-const MARKET_ORDER = [
-  "1x2", "double_chance", "dnb", "ou25", "ou15", "ou35", "btts", "asian_handicap",
-  "htft", "correct_score", "win_btts", "corners_ou", "cards_ou", "corners_first", "bet_builder",
-];
+const MARKET_ORDER: readonly string[] = MATCH_MARKET_ORDER;
 
 interface H2HMatch {
   date: string | null;
@@ -489,20 +488,18 @@ export function MatchDetailDialog({ match, open, onOpenChange }: Props) {
                 shopping — all in one place so the operator can verify the
                 model's reasoning before placing a bet. */}
             <MatchContextPanel match={match} />
+            {open && <MatchResearch key={match.id} id={match.id} home={match.homeTeam} away={match.awayTeam} date={match.matchDate} />}
 
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
-                All Markets ({sorted.length})
+                All Markets ({MARKET_ORDER.length}) · {MARKET_ORDER.filter(m=>sorted.some(p=>p.market===m)).length} available
               </h3>
               <div className="space-y-1">
-                {sorted.map((p) => (
-                  <PredictionRow key={p.id} p={p} />
-                ))}
-                {sorted.length === 0 && (
-                  <div className="text-sm text-muted-foreground italic py-3 text-center">
-                    No predictions generated for this match.
-                  </div>
-                )}
+                {MARKET_ORDER.map(m=>{
+                  const picks=sorted.filter(p=>p.market===m);
+                  return picks.length ? picks.map(p=><PredictionRow key={p.id} p={p}/>) : <div key={m} className="flex items-center justify-between gap-3 rounded border border-dashed p-2 text-xs"><span className="font-medium">{marketLabel(m)}</span><span className="text-muted-foreground text-right" title={unavailableMarketReason(m)}>Unavailable · {unavailableMarketReason(m)}</span></div>;
+                })}
+                {sorted.filter(p=>!MARKET_ORDER.includes(p.market)).map(p=><PredictionRow key={p.id} p={p}/>)}
               </div>
             </div>
 

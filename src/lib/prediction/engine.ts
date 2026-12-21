@@ -25,6 +25,7 @@ import { formProbability } from "./form-model";
 import { isSafeHighOddsPick, marketEdgeSurcharge } from "./safe-high-odds";
 import { ENGINE_CONFIG } from "@/lib/config";
 import { observedEnvelope, isObservedPrice } from "@/lib/odds/provenance";
+import { observedTotal, type HistoricalMatch } from "./match-history";
 // D3: Injuries + Weather enrichment (real data, not guesswork)
 import type { MatchInjuryReport, MatchWeather, BestBookOdds } from "@/lib/scrapers/match-context";
 import { parseInjuryReport, parseWeather, parseBestBookOdds } from "@/lib/scrapers/match-context";
@@ -614,6 +615,7 @@ interface MatchContext {
   // probabilities from the SAME (λ_home, λ_away) — eliminates cross-market
   // inconsistency. Undefined when no 1X2 signal is available.
   goalModelFit?: GoalModelFit | null;
+  historicalTotals?: { corners: ReturnType<typeof observedTotal>; cards: ReturnType<typeof observedTotal> };
   // ── B3: Per-(market, league) rolling CLV for the engine's chosen markets ──
   // Key: market name (e.g., "1x2", "ou25"). Value: avgClv (positive = good).
   marketLeagueClv?: Map<string, number> | null;
@@ -1961,7 +1963,15 @@ export function buildPredictionsForMatch(ctx: MatchContext): EnginePrediction[] 
     const cs = goalModelMostLikelyScore(fit);
     add("correct_score",cs.score,cs.probability);
     add("bet_builder","btts: yes + ou25: over",goalModelBttsOver25(fit));
-    // No reliable corner/card/handicap input yet. Withhold rather than invent.
+    // Half-goal handicap has no push and is exactly equivalent to a two-way goal outcome.
+    const handicapHome = v.pHome >= v.pAway;
+    const favWin = Math.max(v.pHome,v.pAway);
+    // Select -0.5 on favorite or +0.5 on the other team, whichever has the larger probability.
+    add("asian_handicap", favWin >= 0.5 ? (handicapHome ? ctx.homeTeam : ctx.awayTeam)+" -0.5" : (handicapHome ? ctx.awayTeam : ctx.homeTeam)+" +0.5", Math.max(favWin,1-favWin));
+    for (const [market,line,stats] of [["corners_ou",9.5,ctx.historicalTotals?.corners],["cards_ou",4.5,ctx.historicalTotals?.cards]] as const) {
+      if (stats) add(market,(stats.pOver>=0.5?"over ":"under ")+line,Math.max(stats.pOver,1-stats.pOver));
+    }
+    // First-to-5 corners is withheld: total counts cannot reveal event order.
   } else {
     return []; // No fitted distribution: do not publish manufactured fallback markets.
   }
@@ -2225,6 +2235,12 @@ export async function generatePredictionsForDate(
   // can fetch SourceLeagueCalibration rows in a single query per league.
   const leagueIds = new Set<string>();
   for (const m of matches) if (m.leagueId) leagueIds.add(m.leagueId);
+  const teamNames = Array.from(new Set(matches.flatMap(m=>[m.homeTeam,m.awayTeam])));
+  // One bounded historical read per date; no extra remote data provider calls.
+  const history: HistoricalMatch[] = leagueIds.size && teamNames.length ? await db.match.findMany({
+    where: { status:"finished", matchDate:{lt:dateStr}, leagueId:{in:Array.from(leagueIds)}, OR:[{homeTeam:{in:teamNames}},{awayTeam:{in:teamNames}}], homeScore:{not:null},awayScore:{not:null} },
+    select:{id:true, kickoffUtc:true, leagueId:true, homeTeam:true, awayTeam:true, homeScore:true, awayScore:true, corners:true, cards:true}, orderBy:{kickoffUtc:"desc"},take:4000
+  }).catch(()=>[]) : [];
   const leagueCalRows = leagueIds.size > 0
     ? await db.sourceLeagueCalibration.findMany({
         where: { leagueId: { in: Array.from(leagueIds) } },
@@ -2372,6 +2388,7 @@ export async function generatePredictionsForDate(
 
     const ctx: MatchContext = {
       matchId: match.id,
+      historicalTotals: { corners: observedTotal(history,match,"corners",9.5), cards: observedTotal(history,match,"cards",4.5) },
       homeTeam: match.homeTeam,
       awayTeam: match.awayTeam,
       leagueId: match.leagueId,

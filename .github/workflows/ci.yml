@@ -59,7 +59,7 @@ jobs:
         run: bunx prisma db push --skip-generate
 
       - name: Security policy regression tests
-        run: bun test tests/job-policy.test.ts tests/free-data-policy.test.ts tests/global-coverage.test.ts tests/goal-model.test.ts
+        run: bun test tests/job-policy.test.ts tests/free-data-policy.test.ts tests/global-coverage.test.ts tests/goal-model.test.ts tests/match-research.test.ts
 
       - name: Lint
         run: bun run lint

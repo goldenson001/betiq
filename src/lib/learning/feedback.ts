@@ -205,8 +205,14 @@ export function evaluatePrediction(
     case "asian_handicap": return evaluateAsianHandicap(r, p.selection, homeTeam, awayTeam);
     case "corners_ou": return evaluateCornersOu(r, p.selection);
     case "cards_ou": return evaluateCardsOu(r, p.selection);
+    case "win_btts": {
+      if (!homeTeam || !awayTeam) return null;
+      if (p.selection === homeTeam + " win + BTTS") return r.homeScore > r.awayScore && r.awayScore > 0;
+      if (p.selection === awayTeam + " win + BTTS") return r.awayScore > r.homeScore && r.homeScore > 0;
+      return null;
+    }
+    case "bet_builder": return p.selection === "btts: yes + ou25: over" ? r.homeScore > 0 && r.awayScore > 0 && totalGoals(r)>2.5 : null;
     case "corners_first":
-    case "bet_builder":
     default:
       return null; // skip — not auto-evaluated
   }
@@ -401,7 +407,7 @@ export async function processResultsForDate(dateStr: string): Promise<{
     // Evaluate each engine prediction
     for (const p of match.predictions) {
       if (p.evaluated) continue;
-      if (p.market === "bet_builder" || p.market === "corners_first") {
+      if (p.market === "corners_first" || (p.market === "bet_builder" && p.selection !== "btts: yes + ou25: over")) {
         // Skip markets we don't auto-evaluate
         continue;
       }
