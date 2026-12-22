@@ -1,6 +1,6 @@
 /** Fixed model identities preserve independent records. No paid fallback or user-controlled URL. */
 export const CLOUD_PROVIDERS = {
-  openrouter: {model:"qwen/qwen4-max:free",key:"OPENROUTER_API_KEY",url:"https://openrouter.ai/api/v1/chat/completions"},
+  openrouter: {model:"nvidia/nemotron-3.5-lightning:free",key:"OPENROUTER_API_KEY",url:"https://openrouter.ai/api/v1/chat/completions"},
   groq: {model:"openai/gpt-oss-120b",key:"GROQ_API_KEY",url:"https://api.groq.com/openai/v1/chat/completions"},
 } as const;
 export type CloudProvider = keyof typeof CLOUD_PROVIDERS;
@@ -12,11 +12,11 @@ export function configuredCloudProviders(env:Record<string,string|undefined>=pro
  if(env.VERCEL_ENV!=="preview"||env.VERCEL_GIT_COMMIT_REF!=="betiq-v2")return [];
  return (Object.keys(CLOUD_PROVIDERS) as CloudProvider[]).filter(p=>!!env[CLOUD_PROVIDERS[p].key]?.trim());
 }
-export const cloudAttemptKey=(p:CloudProvider,date:string)=>"previewCloudAttempt:v1:"+p+":"+date;
+export const cloudAttemptKey=(p:CloudProvider,date:string)=>"previewCloudAttempt:v1:"+p+":"+(p==="openrouter"?CLOUD_PROVIDERS[p].model+":":"")+date;
 export const cloudReportKey=(p:CloudProvider,date:string)=>"previewCloudReport:v1:"+p+":"+date;
 export function cloudResponseModelMatches(p:CloudProvider,model:unknown){
  const expected=CLOUD_PROVIDERS[p].model;
- return model===expected||(p==="openrouter"&&model===expected.replace(/:free$/,""));
+ return model===expected||(p==="openrouter"&&(model===expected.replace(/:free$/,"")||model==="nvidia/nemotron-3.5-lightning-20260807"||model==="nvidia/nemotron-3.5-lightning-20260807:free"));
 }
 export function cloudRequestBody(p:CloudProvider,prompt:string){
  const common={model:CLOUD_PROVIDERS[p].model,temperature:0.2,stream:false,

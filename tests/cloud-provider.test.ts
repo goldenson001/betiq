@@ -17,7 +17,7 @@ test("OpenRouter cannot select a paid model or route with nonzero pricing",()=>{
  assert.deepEqual(body.provider,{max_price:{prompt:0,completion:0,request:0,image:0},allow_fallbacks:false});
  assert.equal("tools" in body,false);
  assert.equal(cloudId("groq"),"groq:openai/gpt-oss-120b");
- assert.equal(cloudResponseModelMatches("openrouter","qwen/qwen4-max"),true);
+ assert.equal(cloudResponseModelMatches("openrouter","nvidia/nemotron-3.5-lightning"),true);
  assert.equal(cloudResponseModelMatches("openrouter","some/other-model"),false);
  assert.equal(cloudResponseModelMatches("groq","other-model"),false);
 });
