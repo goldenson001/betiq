@@ -6,6 +6,7 @@ import { runAllScrapers } from "@/lib/scrapers/orchestrator";
 import { generatePredictionsForDate } from "@/lib/prediction/engine";
 import { buildAndPersistParlays } from "@/lib/confidence/engine";
 import { brusselsDateString } from "@/lib/time/brussels";
+import {trainPredictionLedger,capturePredictionLedger} from "@/lib/learning/prediction-ledger-store";
 import {runPreviewSync} from "@/lib/preview-sync-runner";
 import {PREVIEW_CRON_STATE} from "@/lib/preview-sync-policy";
 import {shouldBuildCatchup} from "@/lib/preview-cron-diagnostics";
@@ -33,16 +34,19 @@ async function main() {
     // Avoid duplicate provider calls in this build. Scheduled retries remain bounded by the same claim.
     return;
   }
+  console.log("[prediction-ledger] Training",await trainPredictionLedger());
   const tomorrow = brusselsDateString(new Date(Date.now() + 86400000));
   await recoverPreviewPrices([date, tomorrow]);
   for (const day of [date, tomorrow]) {
     const marker = "previewSeed:" + day;
     if (await db.modelState.findUnique({ where: { key: marker } })) {
+      console.log("[prediction-ledger]",day,await capturePredictionLedger(day));
       console.log("[preview-statistics]",day,await refreshStatisticalReviews(day));
       continue;
     }
     const scraped = await runAllScrapers(day);
     const predicted = await generatePredictionsForDate(day);
+    console.log("[prediction-ledger]",day,await capturePredictionLedger(day));
     await buildAndPersistParlays(day);
     console.log("[preview-statistics]",day,await refreshStatisticalReviews(day));
     console.log("[preview-seed]", day, { fixtures: scraped.matchesStored, predictions: predicted.predictions });

@@ -5,6 +5,7 @@ import { generatePredictionsForDate } from "@/lib/prediction/engine";
 import { buildAndPersistParlays } from "@/lib/confidence/engine";
 import { processResultsForDate } from "@/lib/learning/feedback";
 import { refreshStatisticalReviews } from "@/lib/ai/statistical-refresh";
+import {trainPredictionLedger,capturePredictionLedger} from "@/lib/learning/prediction-ledger-store";
 import { getOutcomeModel } from "@/lib/learning/outcome-model";
 import { previewSyncAllowed, PREVIEW_CRON_LAST, retryableClaim, PREVIEW_RETRY_DELAY_MS } from "@/lib/preview-sync-policy";
 
@@ -72,6 +73,7 @@ export async function runPreviewSync(trigger:"scheduled"|"build-catchup") {
     }
     stage="model-training";
     await getOutcomeModel({retrain:true});
+    const learning=await trainPredictionLedger();
     const details=[];
     let needsRetry=settlementRetry;
     for (const day of [date,shiftCalendarDate(date,1)]) {
@@ -89,16 +91,18 @@ export async function runPreviewSync(trigger:"scheduled"|"build-catchup") {
       }
       stage="prediction-generation";
       const predicted=await generatePredictionsForDate(day);
+      stage="prediction-ledger";
+      const ledger=await capturePredictionLedger(day);
       stage="parlay-generation";
       // Do not freeze daily groups on fallback-only coverage before the scheduled retry.
       if(canFreezeCoverage(status,attempt))await buildAndPersistParlays(day);
       stage="statistical-reviews";
       const statistical=canFreezeCoverage(status,attempt)?await refreshStatisticalReviews(day):null;
       await saveReport({date:day,at:new Date().toISOString(),stage:"pipeline-complete",status,sources});
-      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,coverage:status,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
+      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,ledger,coverage:status,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
       report=null;
     }
-    const result={status:needsRetry?"limited":"completed",trigger,at:new Date().toISOString(),attempt,settlement,details};
+    const result={status:needsRetry?"limited":"completed",trigger,at:new Date().toISOString(),attempt,settlement,learning,details};
     await db.modelState.upsert({where:{key:PREVIEW_CRON_LAST},create:{key:PREVIEW_CRON_LAST,value:Date.now(),notes:JSON.stringify(result)},update:{value:Date.now(),notes:JSON.stringify(result)}});
     if(!needsRetry)await db.modelState.upsert({where:{key:"last_pipeline_run_date"},create:{key:"last_pipeline_run_date",value:Date.now(),notes:result.at},update:{value:Date.now(),notes:result.at}});
     await db.modelState.update({where:{key},data:{notes:needsRetry?(attempt===2?"failed-retry":"failed"):"completed"}});

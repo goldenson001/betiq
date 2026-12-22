@@ -41,6 +41,7 @@ import { PickListSkeleton, PickTabEmpty } from "@/components/dashboard/pick-list
 import { WonParlaysHistory } from "@/components/dashboard/won-parlays-history";
 import { ParlayHistorySummary } from "@/components/dashboard/parlay-history-summary";
 import { DailyParlays } from "@/components/dashboard/daily-parlays";
+import {PredictionLedgerPanel} from "@/components/dashboard/prediction-ledger";
 import type { CronDiagnostics } from "@/lib/preview-cron-diagnostics";
 import type { SettlementReport } from "@/lib/learning/settlement-policy";
 import type { SyncReport } from "@/lib/sync-coverage";
@@ -1239,6 +1240,7 @@ export default function Home() {
 
           {/* Performance tab */}
           <TabsContent value="performance" className="mt-4 space-y-4">
+            <PredictionLedgerPanel date={date} />
             {/* C1: Bankroll Simulator — always visible at the top of Performance tab */}
             <BankrollSimulator
               snapshots={performanceQuery.data?.snapshots ?? []}
