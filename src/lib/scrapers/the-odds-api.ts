@@ -26,6 +26,9 @@
 
 import type { ScrapeResult, ScrapedMatchData } from "@/lib/types";
 import { emptyScrapeResult } from "./base";
+import { reserveFreeRequest } from "@/lib/free-provider-budget";
+import { previewSyncAllowed } from "@/lib/preview-sync-policy";
+import { brusselsDateString } from "@/lib/time/brussels";
 import { validPrice } from "./free-data-policy";
 import { normalizeTeam, makeExternalId } from "./normalize";
 
@@ -78,6 +81,7 @@ export async function scrapeTheOddsApi(targetDate?: string): Promise<ScrapeResul
     );
   }
 
+  if (!previewSyncAllowed()) return emptyScrapeResult(SOURCE,startedAt,"Free odds integration limited to isolated preview");
   const date = targetDate ?? new Date().toISOString().slice(0, 10);
 
   try {
@@ -101,16 +105,19 @@ export async function scrapeTheOddsApi(targetDate?: string): Promise<ScrapeResul
     // Argentine Primera, MLS, etc.) that were previously missed by the
     // hard-coded slice(0, 8) cap. Lower this if you need to conserve API
     // quota (each sport fetched costs ~10-20 quota units per scrape).
-    const sportsLimit = Number(process.env.THE_ODDS_API_SPORTS_LIMIT ?? "20");
-    const topSports = soccerSports.slice(0, Number.isFinite(sportsLimit) ? sportsLimit : 20);
+    const requested = Number(process.env.THE_ODDS_API_SPORTS_LIMIT ?? "6");
+    const sportsLimit = Number.isFinite(requested) ? Math.min(6, Math.max(1, Math.floor(requested))) : 6;
+    const offset=Math.floor(Date.parse(date+"T00:00:00Z")/86400000)%soccerSports.length;
+    const topSports = [...soccerSports.slice(offset),...soccerSports.slice(0,offset)].slice(0,sportsLimit);
     const matches: ScrapedMatchData[] = [];
 
     const responses = await Promise.allSettled(
       topSports.map(async (sport) => {
         // Use 'commence_time_from' and 'commence_time_to' to limit to target date
-        const fromDate = `${date}T00:00:00Z`;
+        if (!await reserveFreeRequest("odds")) throw new Error("Local free quota exhausted");
+        const fromDate = new Date(Date.parse(date+"T00:00:00Z")-2*3600000).toISOString().replace(".000Z","Z");
         const toDate = `${date}T23:59:59Z`;
-        const url = `${API_BASE}/sports/${sport.key}/odds/?apiKey=${apiKey}&regions=eu,uk&markets=h2h&oddsFormat=decimal&commenceTimeFrom=${fromDate}&commenceTimeTo=${toDate}`;
+        const url = `${API_BASE}/sports/${sport.key}/odds/?apiKey=${apiKey}&regions=eu&markets=h2h&oddsFormat=decimal&commenceTimeFrom=${fromDate}&commenceTimeTo=${toDate}`;
         const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
         if (!res.ok) {
           throw new Error(`${sport.key}: HTTP ${res.status}`);
@@ -119,6 +126,7 @@ export async function scrapeTheOddsApi(targetDate?: string): Promise<ScrapeResul
       })
     );
 
+    if (!responses.some(r=>r.status==="fulfilled")) return emptyScrapeResult(SOURCE,startedAt,"All requested odds feeds unavailable or quota exhausted");
     for (const r of responses) {
       if (r.status !== "fulfilled") continue;
       const { sport: sportTitle, data } = r.value;
@@ -128,7 +136,7 @@ export async function scrapeTheOddsApi(targetDate?: string): Promise<ScrapeResul
 
         const kickoffUtc = new Date(event.commence_time);
         // Filter: only matches on the target date
-        if (kickoffUtc.toISOString().slice(0, 10) !== date) continue;
+        if (!Number.isFinite(+kickoffUtc)||brusselsDateString(kickoffUtc)!==date) continue;
 
         const kickoffBrussels = kickoffUtc.toLocaleTimeString("en-GB", {
           hour: "2-digit",
@@ -229,7 +237,7 @@ export async function scrapeTheOddsApi(targetDate?: string): Promise<ScrapeResul
       startedAt,
       finishedAt: new Date(),
     };
-  } catch (err) {
-    return emptyScrapeResult(SOURCE, startedAt, String(err));
+  } catch {
+    return emptyScrapeResult(SOURCE, startedAt, "Odds provider request failed");
   }
 }

@@ -4,6 +4,7 @@ import { runAllScrapers } from "@/lib/scrapers/orchestrator";
 import { generatePredictionsForDate } from "@/lib/prediction/engine";
 import { buildAndPersistParlays } from "@/lib/confidence/engine";
 import { processResultsForDate } from "@/lib/learning/feedback";
+import { refreshPreviewGemini } from "@/lib/ai/preview-gemini-refresh";
 import { refreshStatisticalReviews } from "@/lib/ai/statistical-refresh";
 import {trainPredictionLedger,capturePredictionLedger} from "@/lib/learning/prediction-ledger-store";
 import { getOutcomeModel } from "@/lib/learning/outcome-model";
@@ -98,8 +99,10 @@ export async function runPreviewSync(trigger:"scheduled"|"build-catchup") {
       if(canFreezeCoverage(status,attempt))await buildAndPersistParlays(day);
       stage="statistical-reviews";
       const statistical=canFreezeCoverage(status,attempt)?await refreshStatisticalReviews(day):null;
+      stage="gemini-reviews";
+      const gemini=await refreshPreviewGemini(day);
       await saveReport({date:day,at:new Date().toISOString(),stage:"pipeline-complete",status,sources});
-      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,ledger,coverage:status,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
+      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,gemini,ledger,coverage:status,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
       report=null;
     }
     const result={status:needsRetry?"limited":"completed",trigger,at:new Date().toISOString(),attempt,settlement,learning,details};

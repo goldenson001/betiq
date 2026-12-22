@@ -56,9 +56,9 @@ export async function trainGeminiModel(): Promise<GeminiModel> {
   for (const r of rows) { try { if (r.notes) analyses.push({...JSON.parse(r.notes),sites:[],sources:[]}); } catch { /* skip */ } }
 
   const matches = await db.match.findMany({
-    where: { id: { in: analyses.map(a => a.matchId) }, status: "finished", homeScore: { not: null }, awayScore: { not: null } },
+    where: { id: { in: analyses.map(a => a.matchId) }, status: "finished", resultProcessed:true, homeScore: { not: null }, awayScore: { not: null } },
     select: {
-      id: true, matchDate: true, homeTeam: true, awayTeam: true, homeScore: true, awayScore: true,
+      id: true, matchDate: true, kickoffUtc:true, homeTeam: true, awayTeam: true, homeScore: true, awayScore: true,
       htHomeScore: true, htAwayScore: true, oddsJson: true, bestBookOddsJson: true, leagueId: true,
       league: { select: { name: true } },
     },
@@ -73,7 +73,7 @@ export async function trainGeminiModel(): Promise<GeminiModel> {
   const sites = new Map<string, SiteStat>();
   for (const a of analyses) {
     const m = byId.get(a.matchId);
-    if (!m) continue;
+    if (!m || !Number.isFinite(Date.parse(a.generatedAt)) || Date.parse(a.generatedAt)>=+m.kickoffUtc || a.kickoffUtc!==m.kickoffUtc.toISOString()) continue;
     // Grade each prediction site Gemini reported for this match.
     const res = m.homeScore! > m.awayScore! ? "1" : m.homeScore! < m.awayScore! ? "2" : "X";
     const btts = m.homeScore! > 0 && m.awayScore! > 0 ? "yes" : "no";

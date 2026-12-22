@@ -1,5 +1,5 @@
 /**
- * football-data.org scraper — FREE API tier (10 req/sec, no charge).
+ * football-data.org scraper — FREE API tier (10 req/min, no charge).
  * ────────────────────────────────────────────────────────────────────
  * Provides real fixtures + bookmaker odds for the top 5 European leagues
  * (Premier League, La Liga, Serie A, Bundesliga, Ligue 1) plus Champions
@@ -27,6 +27,7 @@
 
 import type { ScrapeResult, ScrapedMatchData } from "@/lib/types";
 import { emptyScrapeResult } from "./base";
+import { brusselsDateString } from "@/lib/time/brussels";
 import { validPrice } from "./free-data-policy";
 import { normalizeTeam, makeExternalId } from "./normalize";
 
@@ -40,10 +41,17 @@ const COMPETITIONS = [
   { code: "BL1", name: "Bundesliga",     country: "Germany",   fdCode: "BL1" },
   { code: "FL1", name: "Ligue 1",        country: "France",    fdCode: "FL1" },
   { code: "CL",  name: "Champions League", country: "Europe",  fdCode: "CL"  },
+  { code: "PPL", name: "Primeira Liga", country: "Portugal", fdCode: "PPL" },
+  { code: "DED", name: "Eredivisie", country: "Netherlands", fdCode: "DED" },
+  { code: "ELC", name: "Championship", country: "England", fdCode: "ELC" },
+  { code: "BSA", name: "Serie A Brazil", country: "Brazil", fdCode: "BSA" },
+  { code: "WC", name: "FIFA World Cup", country: "World", fdCode: "WC" },
+  { code: "EC", name: "European Championship", country: "Europe", fdCode: "EC" },
 ];
 
 interface FdMatch {
   id: number;
+  competition?: {code?: string};
   utcDate: string; // ISO 8601
   status: string;  // "SCHEDULED", "IN_PLAY", "FINISHED", etc.
   matchday?: number;
@@ -82,35 +90,24 @@ export async function scrapeFootballData(targetDate?: string): Promise<ScrapeRes
   }
 
   const date = targetDate ?? new Date().toISOString().slice(0, 10);
-  const matches: ScrapedMatchData[] = [];
-
   try {
-    // Fetch each competition's matches for the date range [date, date+1d]
-    const responses = await Promise.allSettled(
-      COMPETITIONS.map(async (comp) => {
-        const url = `${API_BASE}/competitions/${comp.fdCode}/matches?dateFrom=${date}&dateTo=${date}`;
-        const res = await fetch(url, {
-          headers: { "X-Auth-Token": token },
-          signal: AbortSignal.timeout(10000),
-        });
-        if (!res.ok) {
-          throw new Error(`${comp.fdCode}: HTTP ${res.status}`);
-        }
-        return { comp, data: (await res.json()) as FdCompetitionMatchesResponse };
-      })
-    );
-
-    for (const r of responses) {
-      if (r.status !== "fulfilled") continue;
-      const { comp, data } = r.value;
-      if (!data.matches) continue;
-
+    // Single request across subscribed competitions: no 12-call burst.
+    const next=new Date(Date.parse(date+"T00:00:00Z")+86400000).toISOString().slice(0,10);
+    const previous=new Date(Date.parse(date+"T00:00:00Z")-86400000).toISOString().slice(0,10);
+    const res=await fetch(`${API_BASE}/matches?dateFrom=${previous}&dateTo=${next}`,{headers:{"X-Auth-Token":token},signal:AbortSignal.timeout(10000)});
+    if(!res.ok)return emptyScrapeResult(SOURCE,startedAt,"Football-data HTTP "+res.status);
+    const all=(await res.json()) as FdCompetitionMatchesResponse;
+    if(!Array.isArray(all.matches))return emptyScrapeResult(SOURCE,startedAt,"Malformed football-data response");
+    const matches:ScrapedMatchData[]=[];
+    for(const comp of COMPETITIONS){
+      const data={matches:all.matches.filter(m=>m.competition?.code===comp.fdCode)};
       for (const m of data.matches) {
         if (!m.homeTeam?.name || !m.awayTeam?.name) continue;
         // Skip matches that aren't scheduled/finished (postponed, cancelled)
         if (m.status === "POSTPONED" || m.status === "CANCELLED" || m.status === "AWARDED") continue;
 
         const kickoffUtc = new Date(m.utcDate);
+        if(!Number.isFinite(+kickoffUtc)||brusselsDateString(kickoffUtc)!==date)continue;
         const kickoffBrussels = kickoffUtc.toLocaleTimeString("en-GB", {
           hour: "2-digit",
           minute: "2-digit",
@@ -193,8 +190,8 @@ export async function scrapeFootballData(targetDate?: string): Promise<ScrapeRes
       startedAt,
       finishedAt: new Date(),
     };
-  } catch (err) {
-    return emptyScrapeResult(SOURCE, startedAt, String(err));
+  } catch {
+    return emptyScrapeResult(SOURCE, startedAt, "Football-data provider request failed");
   }
 }
 

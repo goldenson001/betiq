@@ -1,5 +1,8 @@
 /** Optional Gemini client. Only the explicitly selected free model is called; no grounding or model fallback. */
 
+import { reserveFreeRequest } from "@/lib/free-provider-budget";
+import { previewSyncAllowed } from "@/lib/preview-sync-policy";
+
 const BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 /** The API key, accepting a few common variable names (Vercel names are case-sensitive). */
 function apiKey(): string | undefined {
@@ -34,6 +37,7 @@ export async function callGemini(opts: {
   const key = apiKey();
   const configuredModel = process.env.GEMINI_MODEL?.trim();
   if (!geminiConfigured() || !key || !configuredModel) throw new GeminiError("Free Gemini is not enabled or configured", 503);
+  if (!previewSyncAllowed() || !await reserveFreeRequest("gemini")) throw new GeminiError("Preview free request budget unavailable or exhausted",429);
   const models = [configuredModel];
 
   const body: Record<string, unknown> = {
@@ -58,9 +62,9 @@ export async function callGemini(opts: {
         const t = await res.text();
         // A bad key is final; an unknown model (or unsupported feature) → try the next model.
         if (/api key|API_KEY|permission|unauthenticated/i.test(t)) {
-          throw new GeminiError(`Gemini rejected the API key: ${t.slice(0, 200)}`, res.status);
+          throw new GeminiError("Gemini rejected the configured credentials", res.status);
         }
-        lastErr = new GeminiError(`model ${model}: HTTP ${res.status}: ${t.slice(0, 200)}`, res.status);
+        lastErr = new GeminiError(`Gemini model request failed: HTTP ${res.status}`, res.status);
         continue;
       }
       if ([429, 500, 502, 503, 504].includes(res.status)) {
@@ -74,8 +78,8 @@ export async function callGemini(opts: {
         continue;
       }
       if (!res.ok) {
-        const t = await res.text();
-        throw new GeminiError(`Gemini HTTP ${res.status}: ${t.slice(0, 300)}`, res.status);
+        await res.text();
+        throw new GeminiError(`Gemini HTTP ${res.status}`, res.status);
       }
       const json = await res.json();
       const cand = json?.candidates?.[0];
@@ -89,7 +93,7 @@ export async function callGemini(opts: {
       return { text, model, sources };
     } catch (err) {
       if (err instanceof GeminiError) throw err;
-      lastErr = new GeminiError(err instanceof Error ? err.message : String(err));
+      lastErr = new GeminiError("Gemini request failed");
       if ((err as Error)?.name === "AbortError") lastErr = new GeminiError("Gemini timed out");
     } finally {
       clearTimeout(timer);

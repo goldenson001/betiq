@@ -13,6 +13,7 @@
  * graded honestly afterwards (see /api/ai/record).
  */
 
+import { previewSyncAllowed } from "@/lib/preview-sync-policy";
 import { db } from "@/lib/db";
 import { callGemini, extractJson, geminiConfigured } from "./gemini";
 import { oddsView, impliedProb } from "@/lib/odds/real-odds";
@@ -251,7 +252,7 @@ export async function analyzeMatch(matchId: string, opts?: { generate?: boolean;
     const age = Date.now() - new Date(cached.generatedAt).getTime();
     const fresh = age < CACHE_HOURS * 3600000;
     const mayRefresh = opts?.refresh && age > MIN_REFRESH_MINUTES * 60000;
-    if (started || (fresh && !mayRefresh) || !opts?.generate) return { analysis: cached, status: started ? "locked" : "cached" };
+    if (previewSyncAllowed() || started || (fresh && !mayRefresh) || !opts?.generate) return { analysis: cached, status: started ? "locked" : "cached" };
   }
   if (!opts?.generate) return { analysis: null, status: "none" };
   if (started) return { analysis: null, status: "locked" };
@@ -272,16 +273,23 @@ export async function analyzeMatch(matchId: string, opts?: { generate?: boolean;
     sources: [],
     ...sanitize(raw, m),
   };
-  await saveAnalysis(analysis);
+  if (!await saveAnalysis(analysis)) return {analysis:await getCachedAnalysis(matchId),status:"locked"};
   return { analysis, status: "generated" };
 }
 
-async function saveAnalysis(a: MatchAnalysis) {
+async function saveAnalysis(a: MatchAnalysis):Promise<boolean> {
+  if(previewSyncAllowed()) {
+    const current=await db.match.findUnique({where:{id:a.matchId},select:{status:true,kickoffUtc:true}});
+    if(!current||current.status!=="scheduled"||+current.kickoffUtc<=Date.now()||Date.parse(a.generatedAt)>=+current.kickoffUtc||a.kickoffUtc!==current.kickoffUtc.toISOString()||!a.picks.length)return false;
+    try{await db.modelState.create({data:{key:AI_KEY_PREFIX+a.matchId,value:a.picks.length,notes:JSON.stringify(a)}});return true;}
+    catch(e){if((e as {code?:string}).code==="P2002")return false;throw e;}
+  }
   await db.modelState.upsert({
     where: { key: AI_KEY_PREFIX + a.matchId },
     create: { key: AI_KEY_PREFIX + a.matchId, value: a.picks.length, notes: JSON.stringify(a) },
     update: { value: a.picks.length, notes: JSON.stringify(a) },
   });
+  return true;
 }
 
 /**
@@ -302,12 +310,12 @@ export async function analyzeBatch(matchIds: string[]): Promise<{ generated: str
     const started = m.kickoffUtc.getTime() <= Date.now() || m.status !== "scheduled";
     const cached = await getCachedAnalysis(m.id);
     const fresh = cached && Date.now() - new Date(cached.generatedAt).getTime() < CACHE_HOURS * 3600000;
-    if (started || fresh) skipped.push(m.id); else todo.push(m);
+    if (started || fresh || (previewSyncAllowed() && cached)) skipped.push(m.id); else todo.push(m);
   }
   if (todo.length === 0) return { generated: [], skipped };
 
   const prompt = buildBatchPrompt(todo, lessonsForPrompt(await getGeminiModel()));
-  const res = await callGemini({ system: SYSTEM, prompt, maxOutputTokens: 32000, timeoutMs: 110000 });
+  const res = await callGemini({ system: SYSTEM, prompt, maxOutputTokens: previewSyncAllowed()?8000:32000, timeoutMs: previewSyncAllowed()?30000:110000 });
   const raw = extractJson<{ matches?: (RawOut & { id?: string })[] }>(res.text);
   if (!raw?.matches?.length) throw new Error("Gemini batch reply could not be read");
 
@@ -326,8 +334,7 @@ export async function analyzeBatch(matchIds: string[]): Promise<{ generated: str
       ...sanitize(entry, m),
     };
     if (analysis.picks.length === 0) continue;
-    await saveAnalysis(analysis);
-    generated.push(m.id);
+    if(await saveAnalysis(analysis)) generated.push(m.id);
   }
   return { generated, skipped, model: res.model };
 }
