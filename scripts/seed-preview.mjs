@@ -11,7 +11,10 @@ if (process.env.VERCEL_ENV === "preview" &&
     process.exit(1);
   }
   const result = spawnSync("bun", ["run", "scripts/seed-preview.ts"], {
-    env: { ...process.env, ENABLE_FREE_ODDS_API: "0", ENABLE_FREE_FOOTBALL_DATA: "0", ENABLE_FREE_GEMINI: "0", ENABLE_LOCAL_ENSEMBLE: "0" },
+    // Respect explicitly opted-in, branch-scoped free providers. Their own policies
+    // enforce preview isolation, credentials, daily budgets, and first-write claims.
+    // Never attempt local Ollama from the Vercel build environment.
+    env: { ...process.env, ENABLE_LOCAL_ENSEMBLE: "0" },
     stdio: "inherit",
     timeout: 300000,
   });
