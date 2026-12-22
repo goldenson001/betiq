@@ -52,7 +52,7 @@ export function modelPerformance(matches:(ResultMatch&{kickoffUtc:Date|string})[
 }
 
 type AuditMatch=ResultMatch&{kickoffUtc:Date|string;matchDate?:string};
-type AuditLeg=Vote&{matchId:string;match:string;odds:number;book:string|null;grade:Grade;score:string|null};
+type AuditLeg=Vote&{matchId:string;match:string;odds:number;book:string|null;grade:Grade;score:string|null;marketProbability?:number};
 export type FrozenAudit={id:string;name:string;model:string|null;date:string|null;capturedAt:string;combinedOdds:number;grade:Grade;integrity:"verified"|"unverified";legs:AuditLeg[]};
 const object=(x:unknown):Record<string,unknown>|null=>x&&typeof x==="object"&&!Array.isArray(x)?x as Record<string,unknown>:null;
 
@@ -82,7 +82,7 @@ export function frozenAudit(snapshots:unknown[],matches:AuditMatch[],now=new Dat
         const valid=!!m&&t<+new Date(m.kickoffUtc)&&(!date||!m.matchDate||date===m.matchDate)&&validVotes([vote],expandedOptions(m)).length===1;
         if(!valid)integrity=false;
         legs.push({...vote,matchId:l.matchId,match:m?m.homeTeam+" v "+m.awayTeam:"Fixture unavailable",odds:l.odds,
-          book:typeof l.book==="string"?l.book:null,grade:valid?gradeVote(vote,m!):"ungraded",
+          book:typeof l.book==="string"?l.book:null,marketProbability:typeof l.marketProbability==="number"&&l.marketProbability>0&&l.marketProbability<=1?l.marketProbability:undefined,grade:valid?gradeVote(vote,m!):"ungraded",
           score:valid&&m?.status==="finished"&&m.resultProcessed===true&&count(m.homeScore)&&count(m.awayScore)?m.homeScore+"-"+m.awayScore:null});
       }
       if(legs.length!==g.legs.length||new Set(legs.map(l=>l.matchId)).size!==legs.length)continue;

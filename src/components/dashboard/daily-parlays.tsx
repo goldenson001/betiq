@@ -40,7 +40,8 @@ type Parlay = {
 };
 type ModelVotes = Record<string, Record<string,{picks:{market:string;selection:string}[]}>>;
 type FrozenGroup={id:string;name:string;model?:string|null;date:string|null;capturedAt:string;combinedOdds:number;grade:"won"|"lost"|"void"|"ungraded";integrity:"verified"|"unverified";legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;score:string|null;grade:string}[]};
-type Ensemble = {frozenGroups?:FrozenGroup[];models:string[];byMatch:ModelVotes;frozenRecord?:{id?:string;model?:string|null;name:string;won:number;lost:number;void:number;ungraded:number}[];performance?:{model:string;won:number;lost:number;void:number;ungraded:number;accuracy:number|null;markets:Record<string,{won:number;lost:number;void:number;ungraded:number}>}[];groups:{id:string;model:string;category:string;unpriced:number;name:string;combinedOdds:number|null;legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;votes:Record<string,string>}[]}[]};
+type GroupCount={id?:string;name:string;model?:string|null;won:number;lost:number;void:number;ungraded:number};
+type Ensemble = {lifetimeRecord?:GroupCount[]|null;historyAsOf?:string|null;historyTraining?:{uniqueGradedLegs:number;activeMarkets:number}|null;aiStatus?:{gemini:{configured:boolean;quotaUsed:number;quotaLimit:number;httpStatus:number|null};ollama:{configured:boolean;storedReviews:number}}|null;frozenGroups?:FrozenGroup[];models:string[];byMatch:ModelVotes;frozenRecord?:{id?:string;model?:string|null;name:string;won:number;lost:number;void:number;ungraded:number}[];performance?:{model:string;won:number;lost:number;void:number;ungraded:number;accuracy:number|null;markets:Record<string,{won:number;lost:number;void:number;ungraded:number}>}[];groups:{id:string;model:string;category:string;unpriced:number;name:string;combinedOdds:number|null;legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;votes:Record<string,string>}[]}[]};
 type Resp = {
   ensemble?:Ensemble;
   ok: boolean;
@@ -79,6 +80,15 @@ function runText(run: NonNullable<NonNullable<Resp["gemini"]>["run"]>): string {
   return base;
 }
 
+function WL({won,lost}:{won:number;lost:number}) {
+  return <span className="font-semibold tabular-nums whitespace-nowrap"><span className="text-emerald-500">{won}W</span><span className="text-muted-foreground"> / </span><span className="text-rose-500">{lost}L</span></span>;
+}
+function LegResults({legs}:{legs:{grade?:string;result?:string}[]}) {
+ const grades=legs.map(l=>l.grade??l.result);
+ const won=grades.filter(g=>g==="won").length,lost=grades.filter(g=>g==="lost").length,voids=grades.filter(g=>g==="void").length;
+ const pending=grades.length-won-lost-voids;
+ return <span className="text-xs">Legs: <WL won={won} lost={lost}/>{voids>0&&<span className="text-muted-foreground"> · {voids} void</span>}{pending>0&&<span className="text-muted-foreground"> · {pending} pending/ungraded</span>}</span>;
+}
 function MultiCard({ p, record, ensemble }: { p: MultiParlay; record: { won: number; lost: number; pending: number };ensemble?:Ensemble }) {
   return (
     <Card className={cn(p.status === "won" && "border-emerald-500/60", p.status === "lost" && "border-rose-500/40")}>
@@ -94,6 +104,7 @@ function MultiCard({ p, record, ensemble }: { p: MultiParlay; record: { won: num
           </div>
         </div>
         <p className="text-[11px] text-muted-foreground">{p.description}</p>
+        <LegResults legs={p.legs}/>
         <div className="flex items-center gap-4 pt-1">
           <div>
             <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Total odds{p.estimatedOdds ? " (est.)" : ""}</div>
@@ -190,6 +201,7 @@ function ParlayGrid({ parlays, record, ai = false, ensemble }: { parlays: Parlay
                 </div>
               </div>
               <p className="text-[11px] text-muted-foreground">{p.description}</p>
+              <LegResults legs={p.legs}/>
               <div className="flex items-center gap-4 pt-1">
                 <div>
                   <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Total odds</div>
@@ -303,6 +315,20 @@ export function DailyParlays({ date }: { date: string }) {
     const frozen=frozenById.get(g.id);
     return frozen?{...g,combinedOdds:frozen.combinedOdds,legs:frozen.legs.map(l=>({...l,votes:{} as Record<string,string>})),frozen}: {...g,frozen:undefined};
   });
+  const track=ensemble?.lifetimeRecord??ensemble?.frozenRecord??[];
+  const historyById=new Map(track.map(r=>[r.id??r.name,r]));
+  const status=ensemble?.aiStatus;
+  const modelStatus=(m:string)=>{
+    if(m.startsWith("gemini:")&&status){
+      const g=status.gemini;
+      if(!g.configured)return "Gemini is not configured.";
+      if(g.quotaUsed>=g.quotaLimit)return "Free daily request cap reached ("+g.quotaUsed+"/"+g.quotaLimit+"). Next quota window: 00:00 UTC.";
+      if(g.httpStatus)return "Last Gemini attempt returned HTTP "+g.httpStatus+". No review was saved.";
+      return "Configured; awaiting a valid Gemini review.";
+    }
+    if(m.startsWith("ollama:")&&status)return !status.ollama.configured?"Local worker is not configured.":status.ollama.storedReviews===0?"Configured, but no local reviews received. The Windows worker must be running and authenticated to the protected preview.":"No reviews for this model/date. Check the local worker.";
+    return null;
+  };
   const categories=[...new Set(groups.map(g=>g.category))];
   const modelList=[...new Set(groups.map(g=>g.model))];
   const targetCategories=["odds-2","odds-5","high-win"];
@@ -340,12 +366,14 @@ export function DailyParlays({ date }: { date: string }) {
           const isConsensus=m.endsWith("consensus");
           return <section key={m} className="rounded-xl border bg-card p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold capitalize">{modelName(m)}</h3><p className="text-xs text-muted-foreground">{isConsensus?"Agreement across models":m.startsWith("stats:")?"Statistical model · "+reviews+" recorded reviews":"AI model · "+reviews+" recorded reviews"}</p></div><span className="text-xs text-muted-foreground">{modelGroups.filter(g=>g.legs.length>=2).length}/{modelGroups.length} available</span></div>
+            {reviews===0&&modelStatus(m)&&<p className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">{modelStatus(m)}</p>}
             <div className="grid gap-3 xl:grid-cols-3">{modelGroups.map(g=><article key={g.id} className="rounded-lg border bg-background/50 p-3 space-y-3">
               <div className="flex justify-between gap-2 items-start"><h4 className="text-sm font-medium">{categoryName(g.category)}</h4><span className={cn("text-xs rounded-full px-2 py-1",g.legs.length?"bg-emerald-500/10 text-emerald-600 dark:text-emerald-400":"bg-muted text-muted-foreground")}>{g.frozen?"Recorded":g.legs.length?g.legs.length+" matches":"Unavailable"}</span></div>
+              <div className="text-xs text-muted-foreground">{ensemble?.historyAsOf?"Prior recorded parlays":"Recent recorded parlays"}: <WL won={historyById.get(g.id)?.won??0} lost={historyById.get(g.id)?.lost??0}/>{(historyById.get(g.id)?.void??0)>0&&<> · {historyById.get(g.id)?.void} void</>}{(historyById.get(g.id)?.ungraded??0)>0&&<> · {historyById.get(g.id)?.ungraded} ungraded</>}</div>
               {g.legs.length?<>
                 <div><div className="text-xs text-muted-foreground">{g.frozen?"Recorded combined odds":"Combined observed odds"}</div><div className="text-2xl font-semibold tabular-nums">{g.combinedOdds?.toFixed(2)}</div></div>
-                {g.frozen&&<p className="text-xs text-muted-foreground">Result: {g.frozen.grade} · {g.legs.length} matches</p>}
-                <div className="divide-y border-t">{g.legs.map(l=><div key={l.matchId} className="py-2 space-y-1"><div className="flex items-start justify-between gap-2"><strong className="text-sm font-medium break-words">{l.match}</strong><span className="font-mono text-sm tabular-nums shrink-0">{l.odds.toFixed(2)}</span></div><p className="text-xs text-muted-foreground"><span className="text-foreground">{legLabel(l)}</span></p><p className="text-xs text-muted-foreground">{l.book??"Provider not recorded"}</p>{!g.frozen&&<details className="text-xs"><summary className="cursor-pointer text-muted-foreground">Compare model votes</summary><ModelMarks leg={l} ensemble={ensemble}/></details>}</div>)}</div>
+                {g.frozen&&<div className="text-xs text-muted-foreground space-y-1"><p>Parlay result: {g.frozen.grade}</p><LegResults legs={g.frozen.legs}/></div>}
+                <div className="divide-y border-t">{g.legs.map(l=><div key={l.matchId} className="py-2 space-y-1"><div className="flex items-start justify-between gap-2"><strong className="text-sm font-medium break-words">{l.match}</strong><span className="font-mono text-sm tabular-nums shrink-0">{l.odds.toFixed(2)}</span></div><p className="text-xs text-muted-foreground"><span className="text-foreground">{legLabel(l)}</span></p><p className="text-xs text-muted-foreground">{l.book??"Provider not recorded"}{g.frozen&&<> · {g.frozen.legs.find(x=>x.matchId===l.matchId)?.grade}{g.frozen.legs.find(x=>x.matchId===l.matchId)?.score?" · FT "+g.frozen.legs.find(x=>x.matchId===l.matchId)?.score:""}</>}</p>{!g.frozen&&<details className="text-xs"><summary className="cursor-pointer text-muted-foreground">Compare model votes</summary><ModelMarks leg={l} ensemble={ensemble}/></details>}</div>)}</div>
               </>:<p className="text-sm text-muted-foreground">{!isConsensus&&reviews===0?"Waiting for model reviews.":"Not enough distinct reviewed matches with verified prices for this combination."}{g.unpriced>0&&<span className="block mt-1 text-xs">{g.unpriced} selections without a verified market price.</span>}</p>}
             </article>)}</div>
           </section>;
@@ -355,8 +383,8 @@ export function DailyParlays({ date }: { date: string }) {
       {view==="gemini"&&<section className="space-y-3"><h3 className="font-semibold">Gemini independent analysis</h3>{gemini?<><p className="text-sm text-muted-foreground">{gemini.analysed}/{gemini.eligible} priced matches analysed. Gemini probabilities are estimates, not guaranteed outcomes. {gemini.note??""}</p>{gemini.run&&<p className="text-xs text-muted-foreground">{runText(gemini.run)}</p>}{gemini.parlays.length?<ParlayGrid parlays={gemini.parlays} record={gemini.record} ai ensemble={ensemble}/>:<p className="rounded-xl border p-6 text-sm text-muted-foreground">No Gemini combinations available.</p>}{gemini.multi&&<details className="rounded-xl border p-3"><summary className="cursor-pointer text-sm font-medium">Legacy BTTS + Win multi</summary><div className="mt-3">{gemini.multi.parlay?<MultiCard p={gemini.multi.parlay} record={gemini.multi.record} ensemble={ensemble}/>:<p className="text-xs text-muted-foreground">{gemini.multi.note??"No verified multi available."}</p>}</div></details>}</>:<p className="text-sm text-muted-foreground">Gemini analysis unavailable.</p>}</section>}
       {view==="history"&&<section className="space-y-5">
         <div><h3 className="font-semibold">Recorded combinations · selected date</h3><p className="text-xs text-muted-foreground mt-1">Prices and selections saved before kick-off. Ungraded does not mean lost.</p></div>
-        {ensemble?.frozenGroups?.length?ensemble.frozenGroups.map(g=><details key={g.id+g.capturedAt} className="rounded-xl border p-3 text-sm"><summary className="cursor-pointer font-medium">{g.name} · {g.grade} · {g.combinedOdds.toFixed(2)}</summary><p className="text-xs text-muted-foreground my-2">Captured {new Date(g.capturedAt).toLocaleString("en-GB",{timeZone:"Europe/Brussels"})} (Brussels) · integrity {g.integrity}</p>{g.legs.map(l=><div key={l.matchId} className="border-t py-2"><strong className="font-medium">{l.match}</strong><p className="text-xs text-muted-foreground">{legLabel(l)} · {l.odds.toFixed(2)} ({l.book??"Provider not recorded"}) · {l.grade}{l.score?" · FT "+l.score:""}</p></div>)}</details>):<p className="text-sm text-muted-foreground">No recorded combinations for this date.</p>}
-        <div className="space-y-2"><h3 className="font-semibold">Parlay results · previous 14 days</h3>{ensemble?.frozenRecord?.length?<div className="overflow-x-auto rounded-xl border"><table className="w-full text-sm"><thead className="bg-muted/40 text-left text-xs text-muted-foreground"><tr><th className="p-3">Combination</th><th className="p-3">Won</th><th className="p-3">Lost</th><th className="p-3">Void</th><th className="p-3">Ungraded</th></tr></thead><tbody>{ensemble.frozenRecord.map(r=><tr key={r.id??r.name} className="border-t"><td className="p-3">{r.name}</td><td className="p-3 tabular-nums">{r.won}</td><td className="p-3 tabular-nums">{r.lost}</td><td className="p-3 tabular-nums">{r.void}</td><td className="p-3 tabular-nums">{r.ungraded}</td></tr>)}</tbody></table></div>:<p className="text-sm text-muted-foreground">No historical combinations recorded yet.</p>}</div>
+        {ensemble?.frozenGroups?.length?ensemble.frozenGroups.map(g=><details key={g.id+g.capturedAt} className="rounded-xl border p-3 text-sm"><summary className="cursor-pointer font-medium">{g.name} · {g.grade} · {g.combinedOdds.toFixed(2)} · <LegResults legs={g.legs}/></summary><p className="text-xs text-muted-foreground my-2">Captured {new Date(g.capturedAt).toLocaleString("en-GB",{timeZone:"Europe/Brussels"})} (Brussels) · integrity {g.integrity}</p>{g.legs.map(l=><div key={l.matchId} className="border-t py-2"><strong className="font-medium">{l.match}</strong><p className="text-xs text-muted-foreground">{legLabel(l)} · {l.odds.toFixed(2)} ({l.book??"Provider not recorded"}) · {l.grade}{l.score?" · FT "+l.score:""}</p></div>)}</details>):<p className="text-sm text-muted-foreground">No recorded combinations for this date.</p>}
+        <div className="space-y-2"><h3 className="font-semibold">{ensemble?.historyAsOf?"All recorded parlay results · before "+ensemble.historyAsOf:"Parlay results · previous 14 days"}</h3>{ensemble?.historyTraining&&<p className="text-xs text-muted-foreground">Learning: {ensemble.historyTraining.uniqueGradedLegs} unique verified priced picks; {ensemble.historyTraining.activeMarkets} model/market groups with enough samples (20+) for a bounded adjustment. No fabricated or replayed results used.</p>}{track.length?<div className="overflow-x-auto rounded-xl border"><table className="w-full text-sm"><thead className="bg-muted/40 text-left text-xs text-muted-foreground"><tr><th className="p-3">Combination</th><th className="p-3">W / L</th><th className="p-3">Void</th><th className="p-3">Ungraded</th></tr></thead><tbody>{track.map(r=><tr key={r.id??r.name} className="border-t"><td className="p-3">{r.name}</td><td className="p-3"><WL won={r.won} lost={r.lost}/></td><td className="p-3 tabular-nums">{r.void}</td><td className="p-3 tabular-nums">{r.ungraded}</td></tr>)}</tbody></table></div>:<p className="text-sm text-muted-foreground">No historical combinations recorded yet.</p>}</div>
         <div className="space-y-2"><h3 className="font-semibold">Individual model results · previous 14 days</h3><p className="text-xs text-muted-foreground">Accuracy includes graded pre-match picks only; sample sizes are shown.</p>{ensemble?.performance?.map(r=><details key={r.model} className="rounded-lg border p-3 text-sm"><summary className="cursor-pointer">{modelName(r.model)} · {r.accuracy===null?"No graded picks":(r.accuracy*100).toFixed(1)+"%"} · {r.won}W / {r.lost}L · {r.void} void · {r.ungraded} ungraded</summary>{Object.entries(r.markets).map(([m,c])=><div key={m} className="text-xs text-muted-foreground mt-1">{m}: {c.won}W / {c.lost}L · {c.void} void · {c.ungraded} ungraded</div>)}</details>)}</div>
       </section>}
     </div>

@@ -1,3 +1,4 @@
+import {refreshParlayHistory} from "@/lib/ai/parlay-history-store";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
 import { runAllScrapers } from "@/lib/scrapers/orchestrator";
@@ -75,6 +76,7 @@ export async function runPreviewSync(trigger:"scheduled"|"build-catchup") {
     stage="model-training";
     await getOutcomeModel({retrain:true});
     const learning=await trainPredictionLedger();
+    const parlayHistory=await refreshParlayHistory().catch(()=>({status:"unavailable"}));
     const details=[];
     let needsRetry=settlementRetry;
     for (const day of [date,shiftCalendarDate(date,1)]) {
@@ -105,7 +107,7 @@ export async function runPreviewSync(trigger:"scheduled"|"build-catchup") {
       details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,gemini,ledger,coverage:status,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
       report=null;
     }
-    const result={status:needsRetry?"limited":"completed",trigger,at:new Date().toISOString(),attempt,settlement,learning,details};
+    const result={status:needsRetry?"limited":"completed",trigger,at:new Date().toISOString(),attempt,settlement,learning,parlayHistory,details};
     await db.modelState.upsert({where:{key:PREVIEW_CRON_LAST},create:{key:PREVIEW_CRON_LAST,value:Date.now(),notes:JSON.stringify(result)},update:{value:Date.now(),notes:JSON.stringify(result)}});
     if(!needsRetry)await db.modelState.upsert({where:{key:"last_pipeline_run_date"},create:{key:"last_pipeline_run_date",value:Date.now(),notes:result.at},update:{value:Date.now(),notes:result.at}});
     await db.modelState.update({where:{key},data:{notes:needsRetry?(attempt===2?"failed-retry":"failed"):"completed"}});

@@ -1,3 +1,4 @@
+import {refreshParlayHistory} from "@/lib/ai/parlay-history-store";
 // Initial fixture ingestion for the independent BetIQ v2 preview.
 // This entry point is called only by seed-preview.mjs, never by a public route.
 import { db } from "@/lib/db";
@@ -38,6 +39,7 @@ async function main() {
     return;
   }
   console.log("[prediction-ledger] Training",await trainPredictionLedger());
+  console.log("[parlay-history]",await refreshParlayHistory().catch(()=>({status:"unavailable"})));
   const tomorrow = brusselsDateString(new Date(Date.now() + 86400000));
   await recoverPreviewPrices([date, tomorrow]);
   for (const day of [date, tomorrow]) {

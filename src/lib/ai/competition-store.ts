@@ -1,3 +1,4 @@
+import {loadParlayHistory} from "./parlay-history-store";
 import {db} from "@/lib/db";
 import {previewSyncAllowed} from "@/lib/preview-sync-policy";
 import {brusselsDateString} from "@/lib/time/brussels";
@@ -15,7 +16,8 @@ export async function freezeCompetitionForDate(day:string,mode:"stats"|"gemini"|
   select:{id:true,matchDate:true,kickoffUtc:true,kickoffBrussels:true,homeTeam:true,awayTeam:true,status:true,homeScore:true,awayScore:true,oddsJson:true,bestBookOddsJson:true,h2hJson:true,createdAt:true,league:{select:{name:true}},predictions:{select:{market:true,selection:true,probability:true,coverage:true}}}})).kept;
  const ensemble=await loadEnsemble(matches);
  const capturedAt=new Date();
- const groups=buildModelParlays(matches,ensemble.models,ensemble.byMatch,capturedAt).filter(g=>isCompetitionCategory(g.category)&&g.legs.length>=2&&(
+ const {fit}=await loadParlayHistory();
+ const groups=buildModelParlays(matches,ensemble.models,ensemble.byMatch,capturedAt,fit).filter(g=>isCompetitionCategory(g.category)&&g.legs.length>=2&&(
   mode==="all"||mode==="stats"&&(g.model.startsWith("stats:")||g.model==="stats-consensus")||
   mode==="gemini"&&(g.model.startsWith("gemini:")||g.model==="consensus")||
   mode==="worker"&&(g.model.startsWith("ollama:")||g.model==="consensus")));

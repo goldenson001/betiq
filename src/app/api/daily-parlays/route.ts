@@ -1,3 +1,7 @@
+import {loadParlayHistory,loadArchivedParlays} from "@/lib/ai/parlay-history-store";
+import {previewSyncAllowed} from "@/lib/preview-sync-policy";
+import {geminiConfigured} from "@/lib/ai/gemini";
+import {workerConfigured} from "@/lib/ai/preview-worker-policy";
 /**
  * GET /api/daily-parlays?date=YYYY-MM-DD
  * Daily parlays built from the picks most likely to win (see
@@ -121,11 +125,24 @@ export async function GET(req: NextRequest) {
       return data&&data.date===r.key.slice(-10)?[data]:[];
     }catch{return [];} });
     const frozenRecord=frozenPerformance(validSnapshots.filter(s=>s.date!==date),past);
-    const frozenGroups=frozenAudit(validSnapshots.filter(s=>s.date===date),today);
+    const captured=frozenAudit(validSnapshots.filter(s=>s.date===date),today);
+    const archived=await loadArchivedParlays(date);
+    const frozenGroups=[...new Map([...captured,...archived].map(g=>[g.id,g])).values()];
     const performance=modelPerformance(pastKept,ensemble.models,ensemble.byMatch);
-    const modelParlays=buildModelParlays(todayKept,ensemble.models,ensemble.byMatch);
+    const historical=await loadParlayHistory(brusselsDateString(now));
+    const modelParlays=buildModelParlays(todayKept,ensemble.models,ensemble.byMatch,now,historical.fit);
+    const aiStatus=previewSyncAllowed()?await (async()=>{
+      const [row,budget,storedReviews]=await Promise.all([
+        db.modelState.findUnique({where:{key:"previewGeminiRefresh:v1:"+brusselsDateString(now)},select:{notes:true}}),
+        db.modelState.findUnique({where:{key:"previewProviderBudget:v1:gemini:"+now.toISOString().slice(0,10)},select:{value:true}}),
+        db.modelState.count({where:{key:{startsWith:"ensemble:v2:ollama:"}}})
+      ]);
+      let httpStatus:number|null=null;
+      try{const r=JSON.parse(row?.notes??"null");if(Number.isInteger(r?.code)&&r.code>=100&&r.code<=599)httpStatus=r.code;}catch{}
+      return {gemini:{configured:geminiConfigured(),quotaUsed:budget?.value??0,quotaLimit:4,httpStatus},ollama:{configured:workerConfigured(),storedReviews}};
+    })():null;
     return NextResponse.json({
-      ok: true, date, ensemble:{models:ensemble.models,byMatch:Object.fromEntries(todayKept.map(m=>[m.id,ensemble.byMatch[m.id]??{}])),groups:modelParlays,performance,frozenRecord,frozenGroups}, ...built, record, history: days,
+      ok: true, date, ensemble:{models:ensemble.models,byMatch:Object.fromEntries(todayKept.map(m=>[m.id,ensemble.byMatch[m.id]??{}])),groups:modelParlays,performance,frozenRecord,frozenGroups,aiStatus,lifetimeRecord:historical.report?.records??null,historyAsOf:historical.report?.day??null,historyTraining:historical.report?{uniqueGradedLegs:historical.report.uniqueGradedLegs,activeMarkets:historical.report.activeMarkets}:null}, ...built, record, history: days,
       gemini: { ...gemini, record: geminiRecord, run: geminiRun, multi: { ...multi, record: multiRecord } },
     });
   } catch {

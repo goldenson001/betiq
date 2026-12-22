@@ -1,3 +1,4 @@
+import {historyAdjusted,type ParlayFit,type MarketFit} from "./parlay-history";
 import {ARCHIVE_MODEL} from "./archive-model";
 import {quotedMarket} from "../daily-parlays/quoted-market";
 import {unanimous,voteFor,validReview,type VotesByModel,type Vote} from "./ensemble";
@@ -10,7 +11,7 @@ export const isCompetitionCategory=(category:string)=>(COMPETITION_CATEGORIES as
 type Tier=typeof COMPETITION_CATEGORIES[number];
 const tierLabel:Record<Tier,string>={"odds-2":"Odds 2+","odds-5":"Odds 5+","high-win":"Higher confidence"};
 const product=(legs:Leg[])=>legs.reduce((p,l)=>p*l.odds,1);
-const marketProduct=(legs:Leg[])=>legs.reduce((p,l)=>p*(l.marketProbability??0),1);
+
 const stable=(a:Leg,b:Leg)=>a.odds-b.odds||a.matchId.localeCompare(b.matchId)||a.market.localeCompare(b.market)||a.selection.localeCompare(b.selection);
 function verifiedPrice(p:Vote,m:DPMatch,now:Date){
  const markets:Record<string,string[]>={"1x2":["home","draw","away"],ou15:["over15","under15"],ou25:["over25","under25"],ou35:["over35","under35"],btts:["bttsYes","bttsNo"]};
@@ -27,11 +28,13 @@ function verifiedPrice(p:Vote,m:DPMatch,now:Date){
  * selections each with >=65% margin-normalized market probability. This is
  * an evidence threshold, not a calibrated joint win probability.
  */
-export function competitionLegs(candidates:Leg[],tier:Tier):Leg[]{
+export function competitionLegs(candidates:Leg[],tier:Tier,fit?:Record<string,MarketFit>):Leg[]{
+ const adjusted=(l:Leg)=>historyAdjusted(l.marketProbability??0,fit?.[l.market]);
+ const marketProduct=(legs:Leg[])=>legs.reduce((p,l)=>p*adjusted(l),1);
  const valid=candidates.filter(l=>Number.isFinite(l.odds)&&l.odds>1&&typeof l.marketProbability==="number"&&l.marketProbability>0&&l.marketProbability<=1).sort(stable);
  if(tier==="high-win"){
   const chosen:Leg[]=[];
-  for(const l of [...valid].filter(l=>l.marketProbability!>=0.65).sort((a,b)=>b.marketProbability!-a.marketProbability!||stable(a,b))){
+  for(const l of [...valid].filter(l=>l.marketProbability!>=0.65).sort((a,b)=>adjusted(b)-adjusted(a)||b.marketProbability!-a.marketProbability!||stable(a,b))){
    if(!chosen.some(x=>x.matchId===l.matchId))chosen.push(l);
    if(chosen.length===2)return chosen;
   }
@@ -53,7 +56,7 @@ export function competitionLegs(candidates:Leg[],tier:Tier):Leg[]{
  }
  return best;
 }
-export function buildModelParlays(matches:DPMatch[],models:string[],byMatch:Record<string,VotesByModel>,now=new Date()) {
+export function buildModelParlays(matches:DPMatch[],models:string[],byMatch:Record<string,VotesByModel>,now=new Date(),fit:ParlayFit={}) {
   const groups:{id:string;model:string;category:string;name:string;legs:Leg[];combinedOdds:number|null;unpriced:number}[]=[];
   const ai=models.filter(m=>!m.startsWith("stats:")),stats=models.filter(m=>m.startsWith("stats:")&&m!==ARCHIVE_MODEL);
   for(const id of [...models,"consensus",...(stats.length?["stats-consensus"]:[])]){
@@ -74,7 +77,7 @@ export function buildModelParlays(matches:DPMatch[],models:string[],byMatch:Reco
       }
     }
     for(const tier of COMPETITION_CATEGORIES){
-      const legs=competitionLegs(candidates,tier);
+      const legs=competitionLegs(candidates,tier,fit[id]);
       groups.push({id:id+":competition:"+tier,model:id,category:tier,name:id+" · "+tierLabel[tier],legs,
         combinedOdds:legs.length>=2?Math.round(product(legs)*100)/100:null,unpriced:unpricedByMarket.length});
     }
