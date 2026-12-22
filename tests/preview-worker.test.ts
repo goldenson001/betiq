@@ -1,5 +1,5 @@
 import {test,expect} from "bun:test";
-import {workerConfigured,workerAuthorized,workerDateAllowed,workerVotes,evidenceDigest,matchIdAllowed} from "../src/lib/ai/preview-worker-policy";
+import {workerConfigured,workerAuthorized,workerDateAllowed,workerVotes,evidenceDigest,matchIdAllowed,heartbeatModels,readWorkerHeartbeat} from "../src/lib/ai/preview-worker-policy";
 import {workerEvidence} from "../src/lib/ai/preview-worker-evidence";
 import {tokenDigest} from "../src/lib/preview-sync-policy";
 const token="a".repeat(64),env={VERCEL_ENV:"preview",VERCEL_GIT_COMMIT_REF:"betiq-v2",BETIQ_PREVIEW_DATABASE_URL:"postgresql://u:p@preview.test/db?schema=betiq",DATABASE_URL:"postgresql://u:p@other.test/db",ENABLE_PREVIEW_OLLAMA_WORKER:"1",BETIQ_PREVIEW_WORKER_TOKEN_HASH:tokenDigest(token),ENSEMBLE_OLLAMA_MODELS:"one:3b,two:3b"};
@@ -46,4 +46,11 @@ test("H2H evidence opens goal markets but never invents corners or HT/FT",()=>{
  const a=workerEvidence({...fixture,rawPredictions:[{payloadJson:JSON.stringify(raw)}]},now)!;
  expect(a.options.btts).toEqual(["yes","no"]);expect(a.options.htft).toBeUndefined();
  expect(a.options.correct_score).toBeUndefined();
+});
+
+test("heartbeat allows configured distinct local models only",()=>{
+ expect(heartbeatModels(["one:3b"],["one:3b","two:3b"])).toEqual(["one:3b"]);
+ expect(heartbeatModels(["unknown"],["one:3b"])).toBeNull();
+ expect(heartbeatModels(["one:3b","one:3b"],["one:3b","two:3b"])).toBeNull();
+ expect(readWorkerHeartbeat({value:Date.now()-1,notes:'["one:3b"]'},["one:3b"])?.models).toEqual(["one:3b"]);
 });

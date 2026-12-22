@@ -4,7 +4,7 @@ import {previewSyncAllowed} from "@/lib/preview-sync-policy";
 import {sourceAllowed} from "@/lib/scrapers/free-data-policy";
 import {geminiConfigured} from "@/lib/ai/gemini";
 import {localModels} from "@/lib/ai/ensemble";
-import {workerConfigured} from "@/lib/ai/preview-worker-policy";
+import {workerConfigured,WORKER_HEARTBEAT_KEY,readWorkerHeartbeat} from "@/lib/ai/preview-worker-policy";
 import {brusselsDateString} from "@/lib/time/brussels";
 export const dynamic="force-dynamic";
 const providers=["espn","openfootball","openligadb","football_data","the_odds_api"] as const;
@@ -35,6 +35,12 @@ export async function GET(){
    db.modelState.findUnique({where:{key:"previewProviderBudget:v1:odds:"+keyDate},select:{value:true}}),
    db.modelState.findUnique({where:{key:"previewProviderBudget:v1:gemini:"+keyDate},select:{value:true}}),
   ]);
-  return json({ok:true,date:day,sources,gemini:{configured:geminiConfigured(),reviews:geminiReviews,refresh:reviewDays,dailyReserved:geminiBudget?.value??0,dailyLimit:4},ollama:{configured:workerConfigured(),models,storedReviews:ollamaReviews},odds:{dailyReserved:oddsBudget?.value??0,dailyLimit:12}});
+  const heartbeat=readWorkerHeartbeat(await db.modelState.findUnique({where:{key:WORKER_HEARTBEAT_KEY},select:{value:true,notes:true}}),models);
+  const modelDetails=await Promise.all(models.map(async model=>{
+   const where={key:{startsWith:"ensemble:v2:ollama:"+model+":"}};
+   const [count,last]=await Promise.all([db.modelState.count({where}),db.modelState.findFirst({where,orderBy:{value:"desc"},select:{value:true}})]);
+   return {model,storedReviews:count,lastStoredAt:last&&Number.isFinite(last.value)?new Date(last.value).toISOString():null};
+  }));
+  return json({ok:true,date:day,sources,gemini:{configured:geminiConfigured(),reviews:geminiReviews,refresh:reviewDays,dailyReserved:geminiBudget?.value??0,dailyLimit:4},ollama:{configured:workerConfigured(),models,storedReviews:ollamaReviews,modelDetails,heartbeat},odds:{dailyReserved:oddsBudget?.value??0,dailyLimit:12}});
  }catch{return json({ok:false,error:"Integration status unavailable"},503);}
 }

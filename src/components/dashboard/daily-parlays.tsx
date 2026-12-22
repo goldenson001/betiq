@@ -41,7 +41,7 @@ type Parlay = {
 type ModelVotes = Record<string, Record<string,{picks:{market:string;selection:string}[]}>>;
 type FrozenGroup={id:string;name:string;model?:string|null;date:string|null;capturedAt:string;combinedOdds:number;grade:"won"|"lost"|"void"|"ungraded";integrity:"verified"|"unverified";legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;score:string|null;grade:string}[]};
 type GroupCount={id?:string;name:string;model?:string|null;won:number;lost:number;void:number;ungraded:number};
-type Ensemble = {lifetimeRecord?:GroupCount[]|null;historyAsOf?:string|null;historyTraining?:{uniqueGradedLegs:number;activeMarkets:number}|null;aiStatus?:{gemini:{configured:boolean;quotaUsed:number;quotaLimit:number;httpStatus:number|null};ollama:{configured:boolean;storedReviews:number}}|null;frozenGroups?:FrozenGroup[];models:string[];byMatch:ModelVotes;frozenRecord?:{id?:string;model?:string|null;name:string;won:number;lost:number;void:number;ungraded:number}[];performance?:{model:string;won:number;lost:number;void:number;ungraded:number;accuracy:number|null;markets:Record<string,{won:number;lost:number;void:number;ungraded:number}>}[];groups:{id:string;model:string;category:string;unpriced:number;name:string;combinedOdds:number|null;legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;votes:Record<string,string>}[]}[]};
+type Ensemble = {lifetimeRecord?:GroupCount[]|null;historyAsOf?:string|null;historyTraining?:{uniqueGradedLegs:number;activeMarkets:number}|null;aiStatus?:{gemini:{configured:boolean;quotaUsed:number;quotaLimit:number;httpStatus:number|null};ollama:{configured:boolean;storedReviews:number;heartbeat?:{at:string;models:string[]}|null}}|null;frozenGroups?:FrozenGroup[];models:string[];byMatch:ModelVotes;frozenRecord?:{id?:string;model?:string|null;name:string;won:number;lost:number;void:number;ungraded:number}[];performance?:{model:string;won:number;lost:number;void:number;ungraded:number;accuracy:number|null;markets:Record<string,{won:number;lost:number;void:number;ungraded:number}>}[];groups:{id:string;model:string;category:string;unpriced:number;name:string;combinedOdds:number|null;legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;votes:Record<string,string>}[]}[]};
 type Resp = {
   ensemble?:Ensemble;
   ok: boolean;
@@ -326,7 +326,13 @@ export function DailyParlays({ date }: { date: string }) {
       if(g.httpStatus)return "Last Gemini attempt returned HTTP "+g.httpStatus+". No review was saved.";
       return "Configured; awaiting a valid Gemini review.";
     }
-    if(m.startsWith("ollama:")&&status)return !status.ollama.configured?"Local worker is not configured.":status.ollama.storedReviews===0?"Configured, but no local reviews received. The Windows worker must be running and authenticated to the protected preview.":"No reviews for this model/date. Check the local worker.";
+    if(m.startsWith("ollama:")&&status){
+      const o=status.ollama;
+      if(!o.configured)return "Local worker is not configured.";
+      if(!o.heartbeat)return "No authenticated Windows worker contact yet.";
+      const at=new Date(o.heartbeat.at).toLocaleString("en-GB",{timeZone:"Europe/Brussels"});
+      return (o.heartbeat.models.includes(m.slice(7))?"Local model detected by worker":"Local model missing from worker")+" · Last contact "+at+" (Brussels). Connection does not mean predictions have been received.";
+    }
     return null;
   };
   const categories=[...new Set(groups.map(g=>g.category))];
@@ -366,7 +372,7 @@ export function DailyParlays({ date }: { date: string }) {
           const isConsensus=m.endsWith("consensus");
           return <section key={m} className="rounded-xl border bg-card p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold capitalize">{modelName(m)}</h3><p className="text-xs text-muted-foreground">{isConsensus?"Agreement across models":m.startsWith("stats:")?"Statistical model · "+reviews+" recorded reviews":"AI model · "+reviews+" recorded reviews"}</p></div><span className="text-xs text-muted-foreground">{modelGroups.filter(g=>g.legs.length>=2).length}/{modelGroups.length} available</span></div>
-            {reviews===0&&modelStatus(m)&&<p className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">{modelStatus(m)}</p>}
+            {(reviews===0||m.startsWith("ollama:"))&&modelStatus(m)&&<p className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">{modelStatus(m)}</p>}
             <div className="grid gap-3 xl:grid-cols-3">{modelGroups.map(g=><article key={g.id} className="rounded-lg border bg-background/50 p-3 space-y-3">
               <div className="flex justify-between gap-2 items-start"><h4 className="text-sm font-medium">{categoryName(g.category)}</h4><span className={cn("text-xs rounded-full px-2 py-1",g.legs.length?"bg-emerald-500/10 text-emerald-600 dark:text-emerald-400":"bg-muted text-muted-foreground")}>{g.frozen?"Recorded":g.legs.length?g.legs.length+" matches":"Unavailable"}</span></div>
               <div className="text-xs text-muted-foreground">{ensemble?.historyAsOf?"Prior recorded parlays":"Recent recorded parlays"}: <WL won={historyById.get(g.id)?.won??0} lost={historyById.get(g.id)?.lost??0}/>{(historyById.get(g.id)?.void??0)>0&&<> · {historyById.get(g.id)?.void} void</>}{(historyById.get(g.id)?.ungraded??0)>0&&<> · {historyById.get(g.id)?.ungraded} ungraded</>}</div>

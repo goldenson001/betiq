@@ -1,7 +1,7 @@
 import {NextRequest,NextResponse} from "next/server";
 import {db} from "@/lib/db";
 import {localModels} from "@/lib/ai/ensemble";
-import {workerConfigured,workerAuthorized,workerDateAllowed,workerVotes,matchIdAllowed} from "@/lib/ai/preview-worker-policy";
+import {workerConfigured,workerAuthorized,workerDateAllowed,workerVotes,matchIdAllowed,WORKER_HEARTBEAT_KEY,heartbeatModels} from "@/lib/ai/preview-worker-policy";
 import {workerEvidence} from "@/lib/ai/preview-worker-evidence";
 import {brusselsDateString} from "@/lib/time/brussels";
 import {dedupeForDisplay} from "@/lib/dedupe-view";
@@ -33,7 +33,7 @@ async function queue(date:string,now:Date){
   const task=workerEvidence(match,now);
   return task?models.filter(m=>!stored.has(reviewKey("ollama:"+m,match.id))).map(model=>({...task,model})):[];
  });
- return {tasks:tasks.slice(0,20),remaining:tasks.length,models};
+ return {tasks:tasks.slice(0,20),remaining:tasks.length,models,remainingByModel:Object.fromEntries(models.map(model=>[model,tasks.filter(t=>t.model===model).length]))};
 }
 export async function GET(req:NextRequest){
  const denied=gate(req);if(denied)return denied;
@@ -56,8 +56,12 @@ async function limitedJson(req:NextRequest){
 async function freeze(date:string,now:Date){
  if(date!==brusselsDateString(now))return json({error:"Only today's groups can be frozen"},400);
  const key="ensemble:worker-parlays:v1:"+date;
- if((await queue(date,now)).remaining>0)return json({error:"Review queue is not complete"},409);
- const competitionFrozen=await freezeCompetitionForDate(date,"worker");
+ const pending=await queue(date,now);
+ // A failed or offline model must not prevent a completed independent model from competing.
+ const ready=pending.models.filter(m=>pending.remainingByModel[m]===0).map(m=>"ollama:"+m);
+ if(pending.remaining===0)ready.push("consensus");
+ const competitionFrozen=ready.length?await freezeCompetitionForDate(date,"worker",ready):0;
+ if(pending.remaining>0)return json({ok:true,status:"partial queue",competitionFrozen,remaining:pending.remaining});
  if(await db.modelState.findUnique({where:{key}}))return json({ok:true,status:"already frozen",competitionFrozen});
  const matches=await fixtures(date,now),ensemble=await loadEnsemble(matches);
  const capturedAt=new Date();
@@ -78,6 +82,13 @@ export async function POST(req:NextRequest){
  const body=raw as Record<string,unknown>,now=new Date();
  if(typeof body.date!=="string"||!workerDateAllowed(body.date,now))return json({error:"Today or tomorrow only"},400);
  try{
+  if(body.action==="heartbeat"){
+   if(body.date!==brusselsDateString(now))return json({error:"Heartbeat requires today"},400);
+   const models=heartbeatModels(body.models,localModels());if(!models)return json({error:"Invalid installed models"},400);
+   const data={value:+now,notes:JSON.stringify(models)};
+   await db.modelState.upsert({where:{key:WORKER_HEARTBEAT_KEY},create:{key:WORKER_HEARTBEAT_KEY,...data},update:data});
+   return json({ok:true,status:"connected",models});
+  }
   if(body.action==="freeze")return await freeze(body.date,now);
   if(body.action!=="review"||!matchIdAllowed(body.matchId)||typeof body.model!=="string"||!localModels().includes(body.model)||
      typeof body.evidenceHash!=="string"||!/^[0-9a-f]{64}$/.test(body.evidenceHash))return json({error:"Invalid review"},400);

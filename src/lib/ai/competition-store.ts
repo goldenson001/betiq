@@ -10,14 +10,14 @@ export const COMPETITION_PREFIX="ensemble:competition:v1:";
 export const competitionKey=(id:string,day:string)=>COMPETITION_PREFIX+id+":"+day;
 /** One immutable pre-kickoff snapshot per model/tier/day. New agents may
  * qualify later without rewriting existing frozen combinations. */
-export async function freezeCompetitionForDate(day:string,mode:"stats"|"gemini"|"worker"|"all"){
+export async function freezeCompetitionForDate(day:string,mode:"stats"|"gemini"|"worker"|"all",onlyModels?:readonly string[]){
  if(!previewSyncAllowed()||day!==brusselsDateString())return 0;
  const matches=dedupeForDisplay(await db.match.findMany({where:{matchDate:day,status:"scheduled",kickoffUtc:{gt:new Date()}},
   select:{id:true,matchDate:true,kickoffUtc:true,kickoffBrussels:true,homeTeam:true,awayTeam:true,status:true,homeScore:true,awayScore:true,oddsJson:true,bestBookOddsJson:true,h2hJson:true,createdAt:true,league:{select:{name:true}},predictions:{select:{market:true,selection:true,probability:true,coverage:true}}}})).kept;
  const ensemble=await loadEnsemble(matches);
  const capturedAt=new Date();
  const {fit}=await loadParlayHistory();
- const groups=buildModelParlays(matches,ensemble.models,ensemble.byMatch,capturedAt,fit).filter(g=>isCompetitionCategory(g.category)&&g.legs.length>=2&&(
+ const groups=buildModelParlays(matches,ensemble.models,ensemble.byMatch,capturedAt,fit).filter(g=>isCompetitionCategory(g.category)&&g.legs.length>=2&&(!onlyModels||onlyModels.includes(g.model))&&(
   mode==="all"||mode==="stats"&&(g.model.startsWith("stats:")||g.model==="stats-consensus")||
   mode==="gemini"&&(g.model.startsWith("gemini:")||g.model==="consensus")||
   mode==="worker"&&(g.model.startsWith("ollama:")||g.model==="consensus")));
