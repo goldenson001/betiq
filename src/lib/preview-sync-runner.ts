@@ -1,3 +1,4 @@
+import {refreshPreviewCloud} from "@/lib/ai/preview-cloud-refresh";
 import {refreshParlayHistory} from "@/lib/ai/parlay-history-store";
 import { db } from "@/lib/db";
 import { brusselsDateString } from "@/lib/time/brussels";
@@ -38,7 +39,16 @@ export async function runPreviewSync(trigger:"scheduled"|"build-catchup") {
       if ((e as {code?:string}).code !== "P2002") throw e;
       const existing=await db.modelState.findUnique({where:{key}});
       const now=Date.now();
-      if(!existing||!retryableClaim(existing.notes,existing.value,now))return response({ok:true,status:"already-claimed",date});
+      if(!existing||!retryableClaim(existing.notes,existing.value,now)){
+        // A daily fixture claim must not prevent newly configured agents from catching up.
+        // Only run independently after the fixture pipeline finished (not while it is in flight).
+        if(existing?.notes==="completed"){
+          const cloud=await refreshPreviewCloud(date).catch(()=>[]);
+          const tomorrowCloud=await refreshPreviewCloud(shiftCalendarDate(date,1)).catch(()=>[]);
+          return response({ok:true,status:"already-claimed",date,cloud,tomorrowCloud});
+        }
+        return response({ok:true,status:"already-claimed",date});
+      }
       const updated=await db.modelState.updateMany({where:{key,notes:existing.notes,value:{lte:now-PREVIEW_RETRY_DELAY_MS}},data:{notes:"running-retry",value:now}});
       if(updated.count!==1)return response({ok:true,status:"already-claimed",date});
       attempt=2;claimed=true;
@@ -103,8 +113,10 @@ export async function runPreviewSync(trigger:"scheduled"|"build-catchup") {
       const statistical=canFreezeCoverage(status,attempt)?await refreshStatisticalReviews(day):null;
       stage="gemini-reviews";
       const gemini=await refreshPreviewGemini(day);
+      stage="cloud-reviews";
+      const cloud=await refreshPreviewCloud(day).catch(()=>[]);
       await saveReport({date:day,at:new Date().toISOString(),stage:"pipeline-complete",status,sources});
-      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,gemini,ledger,coverage:status,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
+      details.push({date:day,fixtures:scraped.matchesStored,predictions:predicted.predictions,statistical,gemini,cloud,ledger,coverage:status,successfulSources:scraped.results.filter(x=>!x.error).map(x=>x.source)});
       report=null;
     }
     const result={status:needsRetry?"limited":"completed",trigger,at:new Date().toISOString(),attempt,settlement,learning,parlayHistory,details};

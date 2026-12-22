@@ -1,3 +1,4 @@
+import {cloudIntegrationStatus} from "@/lib/ai/preview-cloud-refresh";
 import {NextResponse} from "next/server";
 import {db} from "@/lib/db";
 import {previewSyncAllowed} from "@/lib/preview-sync-policy";
@@ -41,6 +42,7 @@ export async function GET(){
    const [count,last]=await Promise.all([db.modelState.count({where}),db.modelState.findFirst({where,orderBy:{value:"desc"},select:{value:true}})]);
    return {model,storedReviews:count,lastStoredAt:last&&Number.isFinite(last.value)?new Date(last.value).toISOString():null};
   }));
-  return json({ok:true,date:day,sources,gemini:{configured:geminiConfigured(),model:process.env.GEMINI_MODEL?.trim()??null,reviews:geminiReviews,refresh:reviewDays,dailyReserved:geminiBudget?.value??0,dailyLimit:4},ollama:{configured:workerConfigured(),models,storedReviews:ollamaReviews,modelDetails,heartbeat},odds:{dailyReserved:oddsBudget?.value??0,dailyLimit:12}});
+  const cloud=await cloudIntegrationStatus(day).catch(()=>[]);
+  return json({ok:true,date:day,sources,cloud,gemini:{configured:geminiConfigured(),model:process.env.GEMINI_MODEL?.trim()??null,reviews:geminiReviews,refresh:reviewDays,dailyReserved:geminiBudget?.value??0,dailyLimit:4},ollama:{configured:workerConfigured(),models,storedReviews:ollamaReviews,modelDetails,heartbeat},odds:{dailyReserved:oddsBudget?.value??0,dailyLimit:12}});
  }catch{return json({ok:false,error:"Integration status unavailable"},503);}
 }

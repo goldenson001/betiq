@@ -1,3 +1,4 @@
+import {configuredCloudProviders,cloudId} from "./cloud-provider-policy";
 /** Exact-match model votes; missing reviews never count as agreement. */
 export const VOTE_MARKETS: Record<string, readonly string[]> = {
   "1x2":["1","X","2"], double_chance:["1X","X2","12"], ou15:["over","under"],
@@ -25,7 +26,7 @@ export function localModels(env:Record<string,string|undefined>=process.env): st
 }
 export function modelIds(env:Record<string,string|undefined>=process.env):string[] {
   const gemini=env.ENABLE_FREE_GEMINI==="1"&&env.GEMINI_MODEL?.trim()?["gemini:"+env.GEMINI_MODEL.trim()]:[];
-  return [...gemini,...localModels(env).map(m=>"ollama:"+m)];
+  return [...gemini,...configuredCloudProviders(env).map(cloudId),...localModels(env).map(m=>"ollama:"+m)];
 }
 export function validVotes(value:unknown,options:MarketOptions=VOTE_MARKETS):Vote[] {
   if(!Array.isArray(value))return [];

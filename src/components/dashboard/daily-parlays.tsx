@@ -41,7 +41,7 @@ type Parlay = {
 type ModelVotes = Record<string, Record<string,{picks:{market:string;selection:string}[]}>>;
 type FrozenGroup={id:string;name:string;model?:string|null;date:string|null;capturedAt:string;combinedOdds:number;grade:"won"|"lost"|"void"|"ungraded";integrity:"verified"|"unverified";legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;score:string|null;grade:string}[]};
 type GroupCount={id?:string;name:string;model?:string|null;won:number;lost:number;void:number;ungraded:number};
-type Ensemble = {lifetimeRecord?:GroupCount[]|null;historyAsOf?:string|null;historyTraining?:{uniqueGradedLegs:number;activeMarkets:number}|null;aiStatus?:{gemini:{configured:boolean;quotaUsed:number;quotaLimit:number;httpStatus:number|null;reason?:string|null};ollama:{configured:boolean;storedReviews:number;heartbeat?:{at:string;models:string[]}|null}}|null;frozenGroups?:FrozenGroup[];models:string[];byMatch:ModelVotes;frozenRecord?:{id?:string;model?:string|null;name:string;won:number;lost:number;void:number;ungraded:number}[];performance?:{model:string;won:number;lost:number;void:number;ungraded:number;accuracy:number|null;markets:Record<string,{won:number;lost:number;void:number;ungraded:number}>}[];groups:{id:string;model:string;category:string;unpriced:number;name:string;combinedOdds:number|null;legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;votes:Record<string,string>}[]}[]};
+type Ensemble = {lifetimeRecord?:GroupCount[]|null;historyAsOf?:string|null;historyTraining?:{uniqueGradedLegs:number;activeMarkets:number}|null;aiStatus?:{cloud?:{model:string;configured:boolean;status:string;httpStatus:number|null;storedReviews:number;quotaUsed:number;quotaLimit:number;lastAttempt:string|null}[];gemini:{configured:boolean;quotaUsed:number;quotaLimit:number;httpStatus:number|null;reason?:string|null};ollama:{configured:boolean;storedReviews:number;heartbeat?:{at:string;models:string[]}|null}}|null;frozenGroups?:FrozenGroup[];models:string[];byMatch:ModelVotes;frozenRecord?:{id?:string;model?:string|null;name:string;won:number;lost:number;void:number;ungraded:number}[];performance?:{model:string;won:number;lost:number;void:number;ungraded:number;accuracy:number|null;markets:Record<string,{won:number;lost:number;void:number;ungraded:number}>}[];groups:{id:string;model:string;category:string;unpriced:number;name:string;combinedOdds:number|null;legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;votes:Record<string,string>}[]}[]};
 type Resp = {
   ensemble?:Ensemble;
   ok: boolean;
@@ -323,11 +323,21 @@ export function DailyParlays({ date }: { date: string }) {
       const g=status.gemini;
       if(!g.configured)return "Gemini is not configured.";
       if(g.quotaUsed>=g.quotaLimit)return "Free daily request cap reached ("+g.quotaUsed+"/"+g.quotaLimit+"). Next quota window: 00:00 UTC.";
-      if(g.httpStatus)return "Last Gemini attempt returned HTTP "+g.httpStatus+". No review was saved. The worker retries when the cooldown and free budget permit.";
+      if(g.httpStatus)return "Last Gemini attempt returned HTTP "+g.httpStatus+". No review was saved. The daily pipeline or optional worker retries when the cooldown and free budget permit.";
       if(g.reason==="transport")return "Gemini request timed out or could not connect. Awaiting a bounded retry.";
       if(g.reason==="output"||g.reason==="analysis")return "Gemini did not return usable analysis; awaiting a bounded retry.";
       if(g.reason==="configuration")return "Gemini configuration rejected; verify the free API project and model.";
       return "Configured; awaiting a valid Gemini review.";
+    }
+    const cloud=status?.cloud?.find(c=>c.model===m);
+    if(cloud){
+      const quota=" · "+cloud.quotaUsed+"/"+cloud.quotaLimit+" daily requests";
+      if(cloud.httpStatus)return "Cloud provider returned HTTP "+cloud.httpStatus+"; no valid review from that attempt"+quota;
+      if(cloud.quotaUsed>=cloud.quotaLimit)return "Daily request cap reached"+quota;
+      if(cloud.status==="stored")return "Cloud reviews recorded · PC not required"+quota;
+      if(cloud.status==="no-pending")return "No additional eligible fixtures in this batch"+quota;
+      if(cloud.status==="never")return "Configured; awaiting scheduled cloud analysis"+quota;
+      return "Cloud analysis: "+cloud.status.replace(/-/g," ")+quota;
     }
     if(m.startsWith("ollama:")&&status){
       const o=status.ollama;
@@ -348,7 +358,7 @@ export function DailyParlays({ date }: { date: string }) {
   const views=[["competition","Model competition"],["engine","Original engine"],["gemini","Gemini details"],["history","Results & history"]];
   const categoryName=(c:string)=>(({"odds-2":"Odds 2+","odds-5":"Odds 5+","high-win":"Higher confidence","mixed":"Mixed markets","goals":"Goals","btts-win":"BTTS / winners","joint":"Combined outcomes","htft":"Half-time / full-time","corners":"Corners","cards":"Cards"} as Record<string,string>)[c]??c);
   const friendlyStats:Record<string,string>={"stats:market":"Market model","stats:form":"Form model","stats:h2h":"Head-to-head model","stats:archive":"Historical archive"};
-  const modelName=(m:string)=>friendlyStats[m]??(m==="consensus"?"External AI consensus":m==="stats-consensus"?"Statistical consensus":m.startsWith("ollama:")?m.slice(7):m.startsWith("gemini:")?m.slice(7):m.startsWith("stats:")?m.slice(6).replace(/[-_]/g," "):m);
+  const modelName=(m:string)=>friendlyStats[m]??(m==="consensus"?"External AI consensus":m==="stats-consensus"?"Statistical consensus":m==="cloud-consensus"?"OpenRouter + Groq consensus":m.startsWith("ollama:")?m.slice(7):m.startsWith("gemini:")?m.slice(7):m.startsWith("stats:")?m.slice(6).replace(/[-_]/g," "):m.startsWith("openrouter:")?"OpenRouter · "+m.slice(11):m.startsWith("groq:")?"Groq · "+m.slice(5):m);
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -375,7 +385,7 @@ export function DailyParlays({ date }: { date: string }) {
           const isConsensus=m.endsWith("consensus");
           return <section key={m} className="rounded-xl border bg-card p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold capitalize">{modelName(m)}</h3><p className="text-xs text-muted-foreground">{isConsensus?"Agreement across models":m.startsWith("stats:")?"Statistical model · "+reviews+" recorded reviews":"AI model · "+reviews+" recorded reviews"}</p></div><span className="text-xs text-muted-foreground">{modelGroups.filter(g=>g.legs.length>=2).length}/{modelGroups.length} available</span></div>
-            {(reviews===0||m.startsWith("ollama:"))&&modelStatus(m)&&<p className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">{modelStatus(m)}</p>}
+            {(reviews===0||m.startsWith("ollama:")||m.startsWith("openrouter:")||m.startsWith("groq:"))&&modelStatus(m)&&<p className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">{modelStatus(m)}</p>}
             <div className="grid gap-3 xl:grid-cols-3">{modelGroups.map(g=><article key={g.id} className="rounded-lg border bg-background/50 p-3 space-y-3">
               <div className="flex justify-between gap-2 items-start"><h4 className="text-sm font-medium">{categoryName(g.category)}</h4><span className={cn("text-xs rounded-full px-2 py-1",g.legs.length?"bg-emerald-500/10 text-emerald-600 dark:text-emerald-400":"bg-muted text-muted-foreground")}>{g.frozen?"Recorded":g.legs.length?g.legs.length+" matches":"Unavailable"}</span></div>
               <div className="text-xs text-muted-foreground">{ensemble?.historyAsOf?"Prior recorded parlays":"Recent recorded parlays"}: <WL won={historyById.get(g.id)?.won??0} lost={historyById.get(g.id)?.lost??0}/>{(historyById.get(g.id)?.void??0)>0&&<> · {historyById.get(g.id)?.void} void</>}{(historyById.get(g.id)?.ungraded??0)>0&&<> · {historyById.get(g.id)?.ungraded} ungraded</>}</div>

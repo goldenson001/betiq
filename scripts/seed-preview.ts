@@ -1,3 +1,4 @@
+import {refreshPreviewCloud} from "@/lib/ai/preview-cloud-refresh";
 import {refreshParlayHistory} from "@/lib/ai/parlay-history-store";
 // Initial fixture ingestion for the independent BetIQ v2 preview.
 // This entry point is called only by seed-preview.mjs, never by a public route.
@@ -58,6 +59,7 @@ async function main() {
       console.log("[prediction-ledger]",day,await capturePredictionLedger(day));
       console.log("[preview-statistics]",day,await refreshStatisticalReviews(day));
       console.log("[preview-gemini]",day,await refreshPreviewGemini(day));
+      console.log("[preview-cloud]",day,await refreshPreviewCloud(day).catch(()=>[]));
       continue;
     }
     const scraped = await runAllScrapers(day);
@@ -66,6 +68,7 @@ async function main() {
     await buildAndPersistParlays(day);
     console.log("[preview-statistics]",day,await refreshStatisticalReviews(day));
       console.log("[preview-gemini]",day,await refreshPreviewGemini(day));
+      console.log("[preview-cloud]",day,await refreshPreviewCloud(day).catch(()=>[]));
     console.log("[preview-seed]", day, { fixtures: scraped.matchesStored, predictions: predicted.predictions });
     if (scraped.matchesStored > 0) {
       await db.modelState.upsert({ where: { key: marker }, create: { key: marker, value: Date.now(), notes: "Free-source preview seed" }, update: {} });

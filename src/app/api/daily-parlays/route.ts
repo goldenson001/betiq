@@ -1,3 +1,4 @@
+import {cloudIntegrationStatus} from "@/lib/ai/preview-cloud-refresh";
 import {localModels} from "@/lib/ai/ensemble";
 import {loadParlayHistory,loadArchivedParlays} from "@/lib/ai/parlay-history-store";
 import {previewSyncAllowed} from "@/lib/preview-sync-policy";
@@ -141,7 +142,8 @@ export async function GET(req: NextRequest) {
       ]);
       let httpStatus:number|null=null,reason:string|null=null;
       try{const r=JSON.parse(row?.notes??"null");if(Number.isInteger(r?.code)&&r.code>=100&&r.code<=599)httpStatus=r.code;if(["provider","configuration","transport","output","analysis"].includes(r?.reason))reason=r.reason;}catch{}
-      return {gemini:{configured:geminiConfigured(),quotaUsed:budget?.value??0,quotaLimit:4,httpStatus,reason},ollama:{configured:workerConfigured(),storedReviews,heartbeat:readWorkerHeartbeat(heartbeatRow,localModels())}};
+      const cloud=await cloudIntegrationStatus(date,now).catch(()=>[]);
+      return {cloud,gemini:{configured:geminiConfigured(),quotaUsed:budget?.value??0,quotaLimit:4,httpStatus,reason},ollama:{configured:workerConfigured(),storedReviews,heartbeat:readWorkerHeartbeat(heartbeatRow,localModels())}};
     })():null;
     return NextResponse.json({
       ok: true, date, ensemble:{models:ensemble.models,byMatch:Object.fromEntries(todayKept.map(m=>[m.id,ensemble.byMatch[m.id]??{}])),groups:modelParlays,performance,frozenRecord,frozenGroups,aiStatus,lifetimeRecord:historical.report?.records??null,historyAsOf:historical.report?.day??null,historyTraining:historical.report?{uniqueGradedLegs:historical.report.uniqueGradedLegs,activeMarkets:historical.report.activeMarkets}:null}, ...built, record, history: days,

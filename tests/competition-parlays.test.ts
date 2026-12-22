@@ -31,3 +31,14 @@ describe("per-model competition tiers",()=>{
   expect(buildModelParlays(matches.slice(0,2),[a],future,now).find(g=>g.id===a+":competition:odds-2")?.legs).toEqual([]);
  });
 });
+test("hosted-agent consensus remains independent of an offline local worker",()=>{
+ const models=["openrouter:qwen/qwen4-max:free","groq:openai/gpt-oss-120b","ollama:offline"];
+ const matches=["a","b"].map(id=>({id,matchDate:"2026-01-01",kickoffUtc:"2026-01-01T18:00Z",kickoffBrussels:"19:00",homeTeam:"Home"+id,awayTeam:"Away"+id,status:"scheduled",homeScore:null,awayScore:null,
+  oddsJson:JSON.stringify({__observedOddsV2:true,__source:"test",__capturedAt:"2026-01-01T09:00Z",home:1.75,draw:3.6,away:4.5}),bestBookOddsJson:null,predictions:[{market:"1x2",selection:"1",probability:0.6,coverage:"full"}]}) as DPMatch);
+ const reviews=Object.fromEntries(matches.map(m=>[m.id,Object.fromEntries(models.slice(0,2).map(model=>[model,{model,generatedAt:"2026-01-01T09:00Z",picks:[{market:"1x2",selection:"1"}]}]))]));
+ const groups=buildModelParlays(matches,models,reviews,now);
+ expect(groups.find(g=>g.id==="cloud-consensus:competition:odds-2")?.legs.length).toBe(2);
+ expect(groups.find(g=>g.id==="consensus:competition:odds-2")?.legs).toEqual([]);
+ const missing=Object.fromEntries(matches.map(m=>[m.id,{[models[0]]:reviews[m.id][models[0]]}]));
+ expect(buildModelParlays(matches,models,missing,now).find(g=>g.id==="cloud-consensus:competition:odds-2")?.legs).toEqual([]);
+});

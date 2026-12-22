@@ -59,14 +59,15 @@ export function competitionLegs(candidates:Leg[],tier:Tier,fit?:Record<string,Ma
 export function buildModelParlays(matches:DPMatch[],models:string[],byMatch:Record<string,VotesByModel>,now=new Date(),fit:ParlayFit={}) {
   const groups:{id:string;model:string;category:string;name:string;legs:Leg[];combinedOdds:number|null;unpriced:number}[]=[];
   const ai=models.filter(m=>!m.startsWith("stats:")),stats=models.filter(m=>m.startsWith("stats:")&&m!==ARCHIVE_MODEL);
-  for(const id of [...models,"consensus",...(stats.length?["stats-consensus"]:[])]){
+  const cloud=ai.filter(m=>m.startsWith("openrouter:")||m.startsWith("groq:"));
+  for(const id of [...models,"consensus",...(cloud.length>=2?["cloud-consensus"]:[]),...(stats.length?["stats-consensus"]:[])]){
     const candidates:Leg[]=[];
     const unpricedByMarket:Vote[]=[];
     for(const m of matches.filter(m=>eligible(m,now))){
       const reviews:VotesByModel={};
       for(const model of models){const r=validReview(byMatch[m.id]?.[model],model,m.kickoffUtc,now,m);if(r)reviews[model]=r;}
-      const consensus=id==="consensus"||id==="stats-consensus";
-      const picks=consensus?m.predictions.filter(p=>p.coverage!=="stub"&&unanimous(p,id==="consensus"?ai:stats,reviews)):reviews[id]?.picks??[];
+      const consensus=id==="consensus"||id==="stats-consensus"||id==="cloud-consensus";
+      const picks=consensus?m.predictions.filter(p=>p.coverage!=="stub"&&unanimous(p,id==="consensus"?ai:id==="cloud-consensus"?cloud:stats,reviews)):reviews[id]?.picks??[];
       for(const p of picks){
         const engine=m.predictions.find(e=>e.market===p.market&&e.selection===p.selection&&e.coverage!=="stub"&&Number.isFinite(e.probability)&&e.probability>0&&e.probability<=1);
         if(consensus&&!engine)continue;
@@ -88,7 +89,7 @@ export function buildModelParlays(matches:DPMatch[],models:string[],byMatch:Reco
     const distinct=new Map<string,Leg>();
     for(const leg of candidates.filter(l=>allowed(l.market)).sort((a,b)=>a.odds-b.odds||a.matchId.localeCompare(b.matchId)||a.market.localeCompare(b.market)))if(!distinct.has(leg.matchId))distinct.set(leg.matchId,leg);
     const legs=[...distinct.values()].slice(0,3);
-    groups.push({id:category.key==="mixed"?id:id+":"+category.key,model:id,category:category.key,name:(id==="consensus"?"External AI consensus":id==="stats-consensus"?"Statistical consensus":id)+" · "+category.name,legs:legs.length>=2?legs:[],combinedOdds:legs.length>=2?Math.round(legs.reduce((p,l)=>p*l.odds,1)*100)/100:null,unpriced:unpricedByMarket.filter(p=>allowed(p.market)).length});
+    groups.push({id:category.key==="mixed"?id:id+":"+category.key,model:id,category:category.key,name:(id==="consensus"?"External AI consensus":id==="stats-consensus"?"Statistical consensus":id==="cloud-consensus"?"Cloud AI consensus":id)+" · "+category.name,legs:legs.length>=2?legs:[],combinedOdds:legs.length>=2?Math.round(legs.reduce((p,l)=>p*l.odds,1)*100)/100:null,unpriced:unpricedByMarket.filter(p=>allowed(p.market)).length});
     }
   }
   return groups;
