@@ -306,7 +306,7 @@ export function DailyParlays({ date }: { date: string }) {
   const filtered=groups.filter(g=>(modelFilter==="all"||g.model===modelFilter)&&(categoryFilter==="targets"?activeCategories.includes(g.category):g.category===categoryFilter));
   const available=filtered.filter(g=>g.legs.length>=2).length;
   const views=[["competition","Model competition"],["engine","Original engine"],["gemini","Gemini details"],["history","Results & history"]];
-  const categoryName=(c:string)=>({"odds-2":"Odds 2+","odds-5":"Odds 5+","high-win":"Higher confidence","mixed":"Mixed markets","goals":"Goals","btts-win":"BTTS / winners","joint":"Combined outcomes","htft":"Half-time / full-time","corners":"Corners","cards":"Cards"}[c]??c);
+  const categoryName=(c:string)=>(({"odds-2":"Odds 2+","odds-5":"Odds 5+","high-win":"Higher confidence","mixed":"Mixed markets","goals":"Goals","btts-win":"BTTS / winners","joint":"Combined outcomes","htft":"Half-time / full-time","corners":"Corners","cards":"Cards"} as Record<string,string>)[c]??c);
   const modelName=(m:string)=>m==="consensus"?"External AI consensus":m==="stats-consensus"?"Statistical consensus":m.startsWith("ollama:")?m.slice(7):m.startsWith("gemini:")?m.slice(7):m.startsWith("stats:")?m.slice(6).replace(/[-_]/g," "):m;
   return (
     <div className="space-y-5">
@@ -326,7 +326,7 @@ export function DailyParlays({ date }: { date: string }) {
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">Combination<select className="rounded-md border bg-background px-3 py-2 text-sm text-foreground" value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)}><option value="targets">Main combinations</option>{categories.map(c=><option key={c} value={c}>{categoryName(c)}</option>)}</select></label>
           <p className="text-xs text-muted-foreground sm:ml-auto">{available} / {filtered.length} available</p>
         </div>
-        <p className="text-xs text-muted-foreground">Upcoming fixtures only. Each model uses its own recorded picks; statistical models are not external AI. Missing reviews or observed prices produce no combination. Prices and outcomes are uncertain.</p>
+        <p className="text-xs text-muted-foreground">Each model uses its own recorded picks and verified prices. Odds 2+ targets 2.00–4.99; Odds 5+ targets at least 5.00 (both 2–3 distinct matches). Higher confidence requires two matches with market-implied probability of at least 65% each; it is not a guaranteed or calibrated combined win chance. Missing evidence produces no combination. Statistical models are not external AI.</p>
         {filtered.length===0&&<div className="rounded-xl border p-6 text-center text-sm text-muted-foreground">No combinations match these filters.</div>}
         {modelList.filter(m=>filtered.some(g=>g.model===m)).map(m=>{
           const modelGroups=filtered.filter(g=>g.model===m);

@@ -21,6 +21,7 @@ import { buildBttsWinMulti } from "@/lib/ai/btts-win-multi";
 import {loadEnsemble} from "@/lib/ai/ensemble-store";
 import {modelPerformance,frozenPerformance,frozenAudit} from "@/lib/ai/ensemble-performance";
 import {buildModelParlays} from "@/lib/ai/ensemble-parlays";
+import {COMPETITION_PREFIX} from "@/lib/ai/competition-store";
 import {validDate} from "@/lib/admin/job-policy";
 import { AI_STATUS_KEY } from "@/lib/ai/match-analysis";
 
@@ -114,7 +115,7 @@ export async function GET(req: NextRequest) {
 
     const pastKept=[...byDate.values()].flatMap(ms=>dedupeForDisplay(ms).kept);
     const ensemble=await loadEnsemble([...todayKept,...pastKept]);
-    const snapshots=await db.modelState.findMany({where:{key:{in:[date,...pastDates].flatMap(d=>["ensemble:parlays:v1:"+d,"ensemble:stats-parlays:v1:"+d,"ensemble:worker-parlays:v1:"+d])}},select:{key:true,notes:true}});
+    const snapshots=await db.modelState.findMany({where:{OR:[{key:{in:[date,...pastDates].flatMap(d=>["ensemble:parlays:v1:"+d,"ensemble:stats-parlays:v1:"+d,"ensemble:worker-parlays:v1:"+d])}},...[date,...pastDates].map(d=>({key:{startsWith:COMPETITION_PREFIX,endsWith:":"+d}}))]},select:{key:true,notes:true}});
     const validSnapshots=snapshots.flatMap(r=>{try{
       const data=r.notes?JSON.parse(r.notes):null;
       return data&&data.date===r.key.slice(-10)?[data]:[];

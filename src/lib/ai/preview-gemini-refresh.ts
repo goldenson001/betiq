@@ -2,6 +2,7 @@ import {db} from "@/lib/db";
 import {previewSyncAllowed} from "@/lib/preview-sync-policy";
 import {geminiConfigured,GeminiError} from "./gemini";
 import {analyzeBatch,AI_KEY_PREFIX} from "./match-analysis";
+import {freezeCompetitionForDate} from "./competition-store";
 
 /** Bounded first-write preview reviews; absence/error is recorded, never a fake vote. */
 export async function refreshPreviewGemini(day:string){
@@ -20,4 +21,5 @@ export async function refreshPreviewGemini(day:string){
   const output=await analyzeBatch(pending.map(m=>m.id));
   return await report(output.generated.length?"stored":"no-valid-output",output.generated.length);
  }catch(e){return await report("unavailable",0,e instanceof GeminiError?e.status??null:null);}
+ finally{try{await freezeCompetitionForDate(day,"gemini");}catch{console.warn("[preview-competition] Gemini snapshot unavailable");}}
 }

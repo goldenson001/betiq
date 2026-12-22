@@ -6,7 +6,8 @@ import {workerEvidence} from "@/lib/ai/preview-worker-evidence";
 import {brusselsDateString} from "@/lib/time/brussels";
 import {dedupeForDisplay} from "@/lib/dedupe-view";
 import {reviewKey,loadEnsemble} from "@/lib/ai/ensemble-store";
-import {buildModelParlays} from "@/lib/ai/ensemble-parlays";
+import {buildModelParlays,isCompetitionCategory} from "@/lib/ai/ensemble-parlays";
+import {freezeCompetitionForDate} from "@/lib/ai/competition-store";
 export const dynamic="force-dynamic";
 export const maxDuration=30;
 const json=(value:unknown,status=200)=>NextResponse.json(value,{status,headers:{"Cache-Control":"no-store"}});
@@ -55,19 +56,20 @@ async function limitedJson(req:NextRequest){
 async function freeze(date:string,now:Date){
  if(date!==brusselsDateString(now))return json({error:"Only today's groups can be frozen"},400);
  const key="ensemble:worker-parlays:v1:"+date;
- if(await db.modelState.findUnique({where:{key}}))return json({ok:true,status:"already frozen"});
  if((await queue(date,now)).remaining>0)return json({error:"Review queue is not complete"},409);
+ const competitionFrozen=await freezeCompetitionForDate(date,"worker");
+ if(await db.modelState.findUnique({where:{key}}))return json({ok:true,status:"already frozen",competitionFrozen});
  const matches=await fixtures(date,now),ensemble=await loadEnsemble(matches);
  const capturedAt=new Date();
  const groups=buildModelParlays(matches,ensemble.models,ensemble.byMatch,capturedAt)
- .filter(g=>g.legs.length>=2&&(g.model.startsWith("ollama:")||g.model==="consensus"));
- if(!groups.length)return json({ok:true,status:"no eligible groups"});
+ .filter(g=>!isCompetitionCategory(g.category)&&g.legs.length>=2&&(g.model.startsWith("ollama:")||g.model==="consensus"));
+ if(!groups.length)return json({ok:true,status:"no eligible groups",competitionFrozen});
  const ids=[...new Set(groups.flatMap(g=>g.legs.map(l=>l.matchId)))];
  const current=await db.match.findMany({where:{id:{in:ids}},select:{id:true,status:true,kickoffUtc:true}});
  if(current.length!==ids.length||current.some(m=>m.status!=="scheduled"||+m.kickoffUtc<=Date.now()))return json({error:"Fixture changed"},409);
  try{await db.modelState.create({data:{key,value:+capturedAt,notes:JSON.stringify({date,capturedAt:capturedAt.toISOString(),groups})}});}
  catch(e){if((e as {code?:string}).code==="P2002")return json({ok:true,status:"already frozen"});throw e;}
- return json({ok:true,status:"frozen",groups:groups.length});
+ return json({ok:true,status:"frozen",groups:groups.length,competitionFrozen});
 }
 export async function POST(req:NextRequest){
  const denied=gate(req);if(denied)return denied;

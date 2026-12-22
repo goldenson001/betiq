@@ -5,7 +5,8 @@ import {statisticalReviews,STAT_MODELS} from "./statistical-models";
 import {reviewKey,loadEnsemble} from "./ensemble-store";
 import {ARCHIVE_MODEL,archiveVotes} from "./archive-model";
 import {archiveLeague,loadOpenFootballHistory} from "@/lib/scrapers/openfootball-history";
-import {buildModelParlays} from "./ensemble-parlays";
+import {buildModelParlays,isCompetitionCategory} from "./ensemble-parlays";
+import {freezeCompetitionForDate} from "./competition-store";
 import {dedupeForDisplay} from "@/lib/dedupe-view";
 
 /** Writes only in the isolated preview, from pre-match source data, once per model per match. */
@@ -52,7 +53,7 @@ export async function refreshStatisticalReviews(day:string){
    const ensemble=await loadEnsemble(matches);
    const capturedAt=new Date();
    const groups=buildModelParlays(matches,[...STAT_MODELS,ARCHIVE_MODEL],ensemble.byMatch,capturedAt)
-      .filter(g=>g.legs.length>=2&&(g.model.startsWith("stats:")||g.model==="stats-consensus"));
+      .filter(g=>!isCompetitionCategory(g.category)&&g.legs.length>=2&&(g.model.startsWith("stats:")||g.model==="stats-consensus"));
    if(groups.length){
     const ids=[...new Set(groups.flatMap(g=>g.legs.map(l=>l.matchId)))];
     const current=await db.match.findMany({where:{id:{in:ids}},select:{id:true,status:true,kickoffUtc:true}});
@@ -63,5 +64,6 @@ export async function refreshStatisticalReviews(day:string){
    }
   }
  }
- return {matches:matches.length,stored,frozen,archiveAttempted:candidates.length,archiveStored};
+ const competitionFrozen=await freezeCompetitionForDate(day,"stats");
+ return {matches:matches.length,stored,frozen,competitionFrozen,archiveAttempted:candidates.length,archiveStored};
 }
