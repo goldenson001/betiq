@@ -1,6 +1,21 @@
 import {brusselsDateString} from "./time/brussels";
 import {retryableClaim} from "./preview-sync-policy";
 export const PREVIEW_CRON_DIAGNOSTICS="previewCron:diagnostics:v1";
+export const PREVIEW_CRON_DELIVERY="previewCron:lastDelivery:v1";
+export type DeliveryStatus={at:string;status:"received"|"unconfirmed"|"http-error"|"timeout"|"network-error"|"pending"|"unavailable";httpStatus:number|null};
+export function classifyDelivery(row:{status_code:number|null;timed_out:boolean|null;transport_error:boolean;acknowledged:boolean}|null):DeliveryStatus["status"]{
+ if(!row)return "pending";
+ if(row.timed_out)return "timeout";
+ if(row.transport_error||row.status_code===null)return "network-error";
+ return row.status_code>=200&&row.status_code<300?(row.acknowledged?"received":"unconfirmed"):"http-error";
+}
+export function readDeliveryStatus(notes:string|null|undefined):DeliveryStatus|null{
+ if(!notes)return null;
+ try{const r=JSON.parse(notes) as DeliveryStatus;
+ if(!Number.isFinite(Date.parse(r.at))||!["received","unconfirmed","http-error","timeout","network-error","pending","unavailable"].includes(r.status))return null;
+ return {at:r.at,status:r.status,httpStatus:typeof r.httpStatus==="number"&&Number.isInteger(r.httpStatus)&&r.httpStatus>=100&&r.httpStatus<=599?r.httpStatus:null};
+ }catch{return null;}
+}
 export type CronDiagnostics={at:string;jobActive:boolean;history:"unavailable"|"no-runs"|"recorded";lastRunAt:string|null;lastRunStatus:"succeeded"|"failed"|"running"|"other"|null};
 /** Never include cron SQL, vault secrets, pg_net response bodies or provider error messages. */
 export function readCronDiagnostics(notes:string|null|undefined):CronDiagnostics|null{

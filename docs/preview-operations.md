@@ -8,3 +8,5 @@ The independent preview is https://betiq-v2.vercel.app/, branch `betiq-v2`. Do n
 - Market/form/H2H statistical models are built-in. Gemini requires an explicitly enabled free-tier key. The optional local Ollama worker requires the user's machine and scoped setup in [preview-ollama-worker.md](preview-ollama-worker.md); never disclose credential values. No autonomous external LLM execution is configured without these prerequisites.
 - WindDrawWin remains a reference link until authorized data access exists; no anti-bot bypass.
 - Original prediction-engine parity is tested on controlled identical inputs, not evidence that the old live database's inputs or calibration match the preview.
+
+- After a completed day, an authenticated build probe checks `pg_net` delivery on the same endpoint, without repeating ingestion. Status and HTTP code only are exposed as `deliveryProbe`. A matching application acknowledgement with a 2xx proves HTTP delivery, not that tomorrow's cron runs. The scheduled HTTP timeout is 290 seconds, below the 300-second function cap.

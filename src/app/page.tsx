@@ -392,7 +392,7 @@ export default function Home() {
     staleTime: 60_000,
   });
 
-  const coverageQuery=useQuery<{configured:boolean;todayStatus:string;coverage:SyncReport|null;settlement?:{overdue:number;lastAttempt:SettlementReport|null};schedulerDiagnostics?:CronDiagnostics|null}>({
+  const coverageQuery=useQuery<{configured:boolean;todayStatus:string;coverage:SyncReport|null;settlement?:{overdue:number;lastAttempt:SettlementReport|null};schedulerDiagnostics?:CronDiagnostics|null;deliveryProbe?:{at:string;status:string;httpStatus:number|null}|null}>({
     queryKey:["preview-coverage",date],
     queryFn:async()=>{
       const r=await fetch("/api/preview-sync?date="+encodeURIComponent(date),{cache:"no-store"});
@@ -712,6 +712,9 @@ export default function Home() {
           </div>}
           {coverageQuery.data?.schedulerDiagnostics && <div className="text-muted-foreground">
             Scheduler: {coverageQuery.data.schedulerDiagnostics.jobActive?"configured":"not verified"} · {coverageQuery.data.schedulerDiagnostics.history==="no-runs"?"no recorded database job executions":coverageQuery.data.schedulerDiagnostics.history==="unavailable"?"database job history unavailable":`last database job: ${coverageQuery.data.schedulerDiagnostics.lastRunStatus??"unknown"}`} · checked {new Date(coverageQuery.data.schedulerDiagnostics.at).toLocaleString("en-GB",{timeZone:"Europe/Brussels"})}
+          </div>}
+          {coverageQuery.data?.deliveryProbe && <div className="text-muted-foreground">
+            Scheduler delivery test: {coverageQuery.data.deliveryProbe.status}{coverageQuery.data.deliveryProbe.httpStatus!==null?` (HTTP ${coverageQuery.data.deliveryProbe.httpStatus})`:""} · {new Date(coverageQuery.data.deliveryProbe.at).toLocaleString("en-GB",{timeZone:"Europe/Brussels"})}
           </div>}
           {coverageQuery.data?.settlement && <div className="text-muted-foreground">
             Result checks: {coverageQuery.data.settlement.overdue} fixture records awaiting settlement (kickoff at least 3 hours ago).
