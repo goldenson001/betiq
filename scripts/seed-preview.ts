@@ -6,6 +6,9 @@ import { runAllScrapers } from "@/lib/scrapers/orchestrator";
 import { generatePredictionsForDate } from "@/lib/prediction/engine";
 import { buildAndPersistParlays } from "@/lib/confidence/engine";
 import { brusselsDateString } from "@/lib/time/brussels";
+import {runPreviewSync} from "@/lib/preview-sync-runner";
+import {PREVIEW_CRON_STATE} from "@/lib/preview-sync-policy";
+import {shouldBuildCatchup} from "@/lib/preview-cron-diagnostics";
 import { setupPreviewCron } from "./setup-preview-cron";
 import { refreshStatisticalReviews } from "@/lib/ai/statistical-refresh";
 import { recoverPreviewPrices } from "./recover-preview-prices";
@@ -18,8 +21,18 @@ async function main() {
       !dedicated || new URL(dedicated).searchParams.get("schema") !== "betiq") {
     throw new Error("Preview seed refused outside the dedicated v2 schema");
   }
-  try { await setupPreviewCron(); } catch { console.warn("[preview-cron] Schedule setup failed; not marked active."); }
+  try { await setupPreviewCron(); } catch {
+    console.warn("[preview-cron] Schedule setup failed; state is unverified.");
+    await db.modelState.upsert({where:{key:PREVIEW_CRON_STATE},create:{key:PREVIEW_CRON_STATE,value:Date.now(),notes:"setup-unverified"},update:{value:Date.now(),notes:"setup-unverified"}}).catch(()=>{});
+  }
   const date = brusselsDateString();
+  const claim=await db.modelState.findUnique({where:{key:"previewCron:day:"+date}});
+  if(shouldBuildCatchup(new Date(),claim)){
+    const result=await runPreviewSync("build-catchup");
+    console.log("[preview-catchup] Sync result status:",result.status);
+    // Avoid duplicate provider calls in this build. Scheduled retries remain bounded by the same claim.
+    return;
+  }
   const tomorrow = brusselsDateString(new Date(Date.now() + 86400000));
   await recoverPreviewPrices([date, tomorrow]);
   for (const day of [date, tomorrow]) {

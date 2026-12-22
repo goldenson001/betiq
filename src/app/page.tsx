@@ -41,6 +41,7 @@ import { PickListSkeleton, PickTabEmpty } from "@/components/dashboard/pick-list
 import { WonParlaysHistory } from "@/components/dashboard/won-parlays-history";
 import { ParlayHistorySummary } from "@/components/dashboard/parlay-history-summary";
 import { DailyParlays } from "@/components/dashboard/daily-parlays";
+import type { CronDiagnostics } from "@/lib/preview-cron-diagnostics";
 import type { SettlementReport } from "@/lib/learning/settlement-policy";
 import type { SyncReport } from "@/lib/sync-coverage";
 import { PickGuide } from "@/components/dashboard/pick-guide";
@@ -391,7 +392,7 @@ export default function Home() {
     staleTime: 60_000,
   });
 
-  const coverageQuery=useQuery<{configured:boolean;todayStatus:string;coverage:SyncReport|null;settlement?:{overdue:number;lastAttempt:SettlementReport|null}}>({
+  const coverageQuery=useQuery<{configured:boolean;todayStatus:string;coverage:SyncReport|null;settlement?:{overdue:number;lastAttempt:SettlementReport|null};schedulerDiagnostics?:CronDiagnostics|null}>({
     queryKey:["preview-coverage",date],
     queryFn:async()=>{
       const r=await fetch("/api/preview-sync?date="+encodeURIComponent(date),{cache:"no-store"});
@@ -708,6 +709,9 @@ export default function Home() {
           </div>
           {coverage && coverage.sources.length>0 && <div className="flex flex-wrap gap-2 text-muted-foreground">
             {coverage.sources.map(s=><span key={s.source}>{s.source}: {s.status==="failed"?"unavailable":s.fixtures+" fixture records"}</span>)}
+          </div>}
+          {coverageQuery.data?.schedulerDiagnostics && <div className="text-muted-foreground">
+            Scheduler: {coverageQuery.data.schedulerDiagnostics.jobActive?"configured":"not verified"} · {coverageQuery.data.schedulerDiagnostics.history==="no-runs"?"no recorded database job executions":coverageQuery.data.schedulerDiagnostics.history==="unavailable"?"database job history unavailable":`last database job: ${coverageQuery.data.schedulerDiagnostics.lastRunStatus??"unknown"}`} · checked {new Date(coverageQuery.data.schedulerDiagnostics.at).toLocaleString("en-GB",{timeZone:"Europe/Brussels"})}
           </div>}
           {coverageQuery.data?.settlement && <div className="text-muted-foreground">
             Result checks: {coverageQuery.data.settlement.overdue} fixture records awaiting settlement (kickoff at least 3 hours ago).

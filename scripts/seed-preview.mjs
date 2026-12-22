@@ -13,7 +13,7 @@ if (process.env.VERCEL_ENV === "preview" &&
   const result = spawnSync("bun", ["run", "scripts/seed-preview.ts"], {
     env: { ...process.env, ENABLE_FREE_ODDS_API: "0", ENABLE_FREE_FOOTBALL_DATA: "0", ENABLE_FREE_GEMINI: "0", ENABLE_LOCAL_ENSEMBLE: "0" },
     stdio: "inherit",
-    timeout: 240000,
+    timeout: 300000,
   });
   // Keep the already initialized database and dashboard available if the
   // upstream free fixture feeds time out. Do not silently invent fixtures.
