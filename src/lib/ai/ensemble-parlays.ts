@@ -1,3 +1,4 @@
+import {ARCHIVE_MODEL} from "./archive-model";
 import {quotedMarket} from "../daily-parlays/quoted-market";
 import {unanimous,voteFor,type VotesByModel,type Vote} from "./ensemble";
 import type {DPMatch} from "../daily-parlays/builder";
@@ -13,7 +14,7 @@ function verifiedPrice(p:Vote,m:DPMatch,now:Date){
 }
 export function buildModelParlays(matches:DPMatch[],models:string[],byMatch:Record<string,VotesByModel>,now=new Date()) {
   const groups:{id:string;model:string;category:string;name:string;legs:Leg[];combinedOdds:number|null;unpriced:number}[]=[];
-  const ai=models.filter(m=>!m.startsWith("stats:")),stats=models.filter(m=>m.startsWith("stats:"));
+  const ai=models.filter(m=>!m.startsWith("stats:")),stats=models.filter(m=>m.startsWith("stats:")&&m!==ARCHIVE_MODEL);
   for(const id of [...models,"consensus",...(stats.length?["stats-consensus"]:[])]){
     const candidates:Leg[]=[];
     const unpricedByMarket:Vote[]=[];

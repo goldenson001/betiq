@@ -75,19 +75,29 @@ export function summarizeArchive(rows:ArchiveMatch[],fixture:FixtureIdentity) {
     n,htN:ht.length,htOver05:ht.filter(m=>m.htHome!+m.htAway!>0.5).length,htOver15:ht.filter(m=>m.htHome!+m.htAway!>1.5).length,
   }};
 }
+// Coalesce archive reads for multiple fixtures in the same league during a refresh.
+const archiveCache=new Map<string,{expires:number;data:Promise<unknown|null>}>();
+function archiveFile(season:string,code:string):Promise<unknown|null>{
+ const k=season+"/"+code,known=archiveCache.get(k);
+ if(known&&known.expires>Date.now())return known.data;
+ if(archiveCache.size>=64)archiveCache.delete(archiveCache.keys().next().value!);
+ const data=(async()=>{
+  try{
+   const url="https://raw.githubusercontent.com/openfootball/football.json/master/"+season+"/"+code+".json";
+   const r=await fetch(url,{signal:AbortSignal.timeout(4500),next:{revalidate:86400},headers:{Accept:"application/json"}});
+   if(!r.ok)return null;
+   const raw:unknown=await r.json();return Array.isArray(obj(raw).matches)?raw:null;
+  }catch{return null;}
+ })();
+ archiveCache.set(k,{expires:Date.now()+300000,data});return data;
+}
 export async function loadOpenFootballHistory(fixture:FixtureIdentity,league:{name:string;country:string}|null) {
   const code=archiveLeague(league);
   if(!code) return {status:"unsupported" as const};
   const seasons=archiveSeasons(fixture.kickoffUtc);
   const responses=await Promise.all(seasons.map(async season=>{
-    try {
-      const url="https://raw.githubusercontent.com/openfootball/football.json/master/"+season+"/"+code+".json";
-      const r=await fetch(url,{signal:AbortSignal.timeout(4500),next:{revalidate:86400},headers:{Accept:"application/json"}});
-      if(!r.ok) return null;
-      const data:unknown=await r.json();
-      if(!Array.isArray(obj(data).matches))return null;
-      return {season,rows:parseArchive(data,fixture)};
-    } catch {return null;}
+    const data=await archiveFile(season,code);
+    return data===null?null:{season,rows:parseArchive(data,fixture)};
   }));
   const files=responses.filter(r=>r!==null);
   if(!files.length)return {status:"unavailable" as const};
