@@ -1,4 +1,5 @@
-import {NextRequest,NextResponse} from "next/server";
+import {refreshGeminiFromHeartbeat} from "@/lib/ai/preview-gemini-refresh";
+import {NextRequest,NextResponse,after} from "next/server";
 import {db} from "@/lib/db";
 import {localModels} from "@/lib/ai/ensemble";
 import {workerConfigured,workerAuthorized,workerDateAllowed,workerVotes,matchIdAllowed,WORKER_HEARTBEAT_KEY,heartbeatModels} from "@/lib/ai/preview-worker-policy";
@@ -9,7 +10,7 @@ import {reviewKey,loadEnsemble} from "@/lib/ai/ensemble-store";
 import {buildModelParlays,isCompetitionCategory} from "@/lib/ai/ensemble-parlays";
 import {freezeCompetitionForDate} from "@/lib/ai/competition-store";
 export const dynamic="force-dynamic";
-export const maxDuration=30;
+export const maxDuration=60;
 const json=(value:unknown,status=200)=>NextResponse.json(value,{status,headers:{"Cache-Control":"no-store"}});
 function gate(req:NextRequest){
  if(!workerConfigured())return json({error:"Preview worker not configured"},404);
@@ -87,6 +88,7 @@ export async function POST(req:NextRequest){
    const models=heartbeatModels(body.models,localModels());if(!models)return json({error:"Invalid installed models"},400);
    const data={value:+now,notes:JSON.stringify(models)};
    await db.modelState.upsert({where:{key:WORKER_HEARTBEAT_KEY},create:{key:WORKER_HEARTBEAT_KEY,...data},update:data});
+   after(async()=>{try{await refreshGeminiFromHeartbeat();}catch{console.warn("[preview-gemini] heartbeat refresh unavailable");}});
    return json({ok:true,status:"connected",models});
   }
   if(body.action==="freeze")return await freeze(body.date,now);

@@ -189,7 +189,8 @@ type RawOut = {
 function sanitize(raw: RawOut, m: LoadedMatch): Omit<MatchAnalysis, "matchId" | "match" | "kickoffUtc" | "generatedAt" | "model" | "sources"> {
   const picks: AiPick[] = [];
   const seen = new Set<string>();
-  for (const p of raw.picks ?? []) {
+  for (const p of Array.isArray(raw.picks)?raw.picks:[]) {
+    if(!p||typeof p!=="object")continue;
     const market = String(p.market ?? "").toLowerCase() as AiMarket;
     if (!(AI_MARKETS as readonly string[]).includes(market) || seen.has(market)) continue;
     const selection = normSelection(market, String(p.selection ?? ""), m);
@@ -221,10 +222,10 @@ function sanitize(raw: RawOut, m: LoadedMatch): Omit<MatchAnalysis, "matchId" | 
   }
   return {
     summary: String(raw.summary ?? "").slice(0, 1200),
-    keyFactors: (raw.keyFactors ?? []).map(String).slice(0, 6),
+    keyFactors: (Array.isArray(raw.keyFactors)?raw.keyFactors:[]).map(String).slice(0, 6),
     picks,
     bestBet,
-    avoid: (raw.avoid ?? []).map(String).slice(0, 4),
+    avoid: (Array.isArray(raw.avoid)?raw.avoid:[]).map(String).slice(0, 4),
     riskNote: String(raw.riskNote ?? "").slice(0, 300),
     sites: [],
   };
@@ -261,7 +262,7 @@ export async function analyzeMatch(matchId: string, opts?: { generate?: boolean;
   // Gemini works independently: it never sees the engine's picks, only the
   // match data and its OWN past mistakes (lib/ai/gemini-learning).
   const prompt = buildPrompt(m, lessonsForPrompt(await getGeminiModel()));
-  const res = await callGemini({ system: SYSTEM, prompt });
+  const res = await callGemini({ system: SYSTEM, prompt, json:true });
   const raw = extractJson<RawOut>(res.text);
   if (!raw) throw new Error("Gemini reply could not be read");
   const analysis: MatchAnalysis = {
@@ -315,13 +316,14 @@ export async function analyzeBatch(matchIds: string[]): Promise<{ generated: str
   if (todo.length === 0) return { generated: [], skipped };
 
   const prompt = buildBatchPrompt(todo, lessonsForPrompt(await getGeminiModel()));
-  const res = await callGemini({ system: SYSTEM, prompt, maxOutputTokens: previewSyncAllowed()?8000:32000, timeoutMs: previewSyncAllowed()?30000:110000 });
+  const res = await callGemini({ system: SYSTEM, prompt, maxOutputTokens: previewSyncAllowed()?8000:32000, timeoutMs: previewSyncAllowed()?40000:110000, json:true });
   const raw = extractJson<{ matches?: (RawOut & { id?: string })[] }>(res.text);
-  if (!raw?.matches?.length) throw new Error("Gemini batch reply could not be read");
+  if (!Array.isArray(raw?.matches)||!raw.matches.length) throw new Error("Gemini batch reply could not be read");
 
   const generated: string[] = [];
   for (const entry of raw.matches) {
-    const idx = Number(String(entry.id ?? "").replace(/\D/g, "")) - 1;
+    if(!entry||typeof entry!=="object"||!/^M[1-9]\d*$/.test(entry.id??""))continue;
+    const idx=Number(entry.id!.slice(1))-1;
     const m = todo[idx];
     if (!m || generated.includes(m.id)) continue;
     const analysis: MatchAnalysis = {

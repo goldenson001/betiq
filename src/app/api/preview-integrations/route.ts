@@ -24,9 +24,9 @@ export async function GET(){
    try{
     const report=JSON.parse(row?.notes??"null");
     if(report?.date===date&&["stored","no-pending","no-valid-output","unavailable"].includes(report.status))
-     return {date,status:report.status,generated:Number.isInteger(report.generated)&&report.generated>=0?report.generated:0,httpStatus:Number.isInteger(report.code)&&report.code>=100&&report.code<=599?report.code:null};
+     return {date,status:report.status,generated:Number.isInteger(report.generated)&&report.generated>=0?report.generated:0,httpStatus:Number.isInteger(report.code)&&report.code>=100&&report.code<=599?report.code:null,reason:["provider","configuration","transport","output","analysis"].includes(report.reason)?report.reason:null};
    }catch{/* malformed report is unavailable */}
-   return {date,status:"never",generated:0,httpStatus:null};
+   return {date,status:"never",generated:0,httpStatus:null,reason:null};
   }));
   const models=localModels(),keyDate=new Date().toISOString().slice(0,10);
   const [geminiReviews,ollamaReviews,oddsBudget,geminiBudget]=await Promise.all([
@@ -41,6 +41,6 @@ export async function GET(){
    const [count,last]=await Promise.all([db.modelState.count({where}),db.modelState.findFirst({where,orderBy:{value:"desc"},select:{value:true}})]);
    return {model,storedReviews:count,lastStoredAt:last&&Number.isFinite(last.value)?new Date(last.value).toISOString():null};
   }));
-  return json({ok:true,date:day,sources,gemini:{configured:geminiConfigured(),reviews:geminiReviews,refresh:reviewDays,dailyReserved:geminiBudget?.value??0,dailyLimit:4},ollama:{configured:workerConfigured(),models,storedReviews:ollamaReviews,modelDetails,heartbeat},odds:{dailyReserved:oddsBudget?.value??0,dailyLimit:12}});
+  return json({ok:true,date:day,sources,gemini:{configured:geminiConfigured(),model:process.env.GEMINI_MODEL?.trim()??null,reviews:geminiReviews,refresh:reviewDays,dailyReserved:geminiBudget?.value??0,dailyLimit:4},ollama:{configured:workerConfigured(),models,storedReviews:ollamaReviews,modelDetails,heartbeat},odds:{dailyReserved:oddsBudget?.value??0,dailyLimit:12}});
  }catch{return json({ok:false,error:"Integration status unavailable"},503);}
 }

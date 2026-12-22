@@ -41,7 +41,7 @@ type Parlay = {
 type ModelVotes = Record<string, Record<string,{picks:{market:string;selection:string}[]}>>;
 type FrozenGroup={id:string;name:string;model?:string|null;date:string|null;capturedAt:string;combinedOdds:number;grade:"won"|"lost"|"void"|"ungraded";integrity:"verified"|"unverified";legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;score:string|null;grade:string}[]};
 type GroupCount={id?:string;name:string;model?:string|null;won:number;lost:number;void:number;ungraded:number};
-type Ensemble = {lifetimeRecord?:GroupCount[]|null;historyAsOf?:string|null;historyTraining?:{uniqueGradedLegs:number;activeMarkets:number}|null;aiStatus?:{gemini:{configured:boolean;quotaUsed:number;quotaLimit:number;httpStatus:number|null};ollama:{configured:boolean;storedReviews:number;heartbeat?:{at:string;models:string[]}|null}}|null;frozenGroups?:FrozenGroup[];models:string[];byMatch:ModelVotes;frozenRecord?:{id?:string;model?:string|null;name:string;won:number;lost:number;void:number;ungraded:number}[];performance?:{model:string;won:number;lost:number;void:number;ungraded:number;accuracy:number|null;markets:Record<string,{won:number;lost:number;void:number;ungraded:number}>}[];groups:{id:string;model:string;category:string;unpriced:number;name:string;combinedOdds:number|null;legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;votes:Record<string,string>}[]}[]};
+type Ensemble = {lifetimeRecord?:GroupCount[]|null;historyAsOf?:string|null;historyTraining?:{uniqueGradedLegs:number;activeMarkets:number}|null;aiStatus?:{gemini:{configured:boolean;quotaUsed:number;quotaLimit:number;httpStatus:number|null;reason?:string|null};ollama:{configured:boolean;storedReviews:number;heartbeat?:{at:string;models:string[]}|null}}|null;frozenGroups?:FrozenGroup[];models:string[];byMatch:ModelVotes;frozenRecord?:{id?:string;model?:string|null;name:string;won:number;lost:number;void:number;ungraded:number}[];performance?:{model:string;won:number;lost:number;void:number;ungraded:number;accuracy:number|null;markets:Record<string,{won:number;lost:number;void:number;ungraded:number}>}[];groups:{id:string;model:string;category:string;unpriced:number;name:string;combinedOdds:number|null;legs:{matchId:string;match:string;market:string;selection:string;odds:number;book:string|null;votes:Record<string,string>}[]}[]};
 type Resp = {
   ensemble?:Ensemble;
   ok: boolean;
@@ -323,7 +323,10 @@ export function DailyParlays({ date }: { date: string }) {
       const g=status.gemini;
       if(!g.configured)return "Gemini is not configured.";
       if(g.quotaUsed>=g.quotaLimit)return "Free daily request cap reached ("+g.quotaUsed+"/"+g.quotaLimit+"). Next quota window: 00:00 UTC.";
-      if(g.httpStatus)return "Last Gemini attempt returned HTTP "+g.httpStatus+". No review was saved.";
+      if(g.httpStatus)return "Last Gemini attempt returned HTTP "+g.httpStatus+". No review was saved. The worker retries when the cooldown and free budget permit.";
+      if(g.reason==="transport")return "Gemini request timed out or could not connect. Awaiting a bounded retry.";
+      if(g.reason==="output"||g.reason==="analysis")return "Gemini did not return usable analysis; awaiting a bounded retry.";
+      if(g.reason==="configuration")return "Gemini configuration rejected; verify the free API project and model.";
       return "Configured; awaiting a valid Gemini review.";
     }
     if(m.startsWith("ollama:")&&status){

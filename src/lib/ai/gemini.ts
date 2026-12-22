@@ -21,7 +21,7 @@ export type GeminiResult = {
 };
 
 export class GeminiError extends Error {
-  constructor(message: string, public status?: number) {
+  constructor(message: string, public status?: number, public kind: "provider" | "budget" | "configuration" | "transport" | "output" = "provider") {
     super(message);
   }
 }
@@ -33,17 +33,18 @@ export async function callGemini(opts: {
   temperature?: number;
   timeoutMs?: number;
   maxOutputTokens?: number;
+  json?: boolean;
 }): Promise<GeminiResult> {
   const key = apiKey();
   const configuredModel = process.env.GEMINI_MODEL?.trim();
-  if (!geminiConfigured() || !key || !configuredModel) throw new GeminiError("Free Gemini is not enabled or configured", 503);
-  if (!previewSyncAllowed() || !await reserveFreeRequest("gemini")) throw new GeminiError("Preview free request budget unavailable or exhausted",429);
+  if (!geminiConfigured() || !key || !configuredModel) throw new GeminiError("Free Gemini is not enabled or configured", undefined, "configuration");
+  if (!previewSyncAllowed() || !await reserveFreeRequest("gemini")) throw new GeminiError("Preview free request budget unavailable or exhausted",undefined,"budget");
   const models = [configuredModel];
 
   const body: Record<string, unknown> = {
     systemInstruction: { parts: [{ text: opts.system }] },
     contents: [{ role: "user", parts: [{ text: opts.prompt }] }],
-    generationConfig: { temperature: opts.temperature ?? 0.3, maxOutputTokens: opts.maxOutputTokens ?? 4096 },
+    generationConfig: { temperature: opts.temperature ?? 0.3, maxOutputTokens: opts.maxOutputTokens ?? 4096, ...(opts.json?{responseMimeType:"application/json"}:{}) },
   };
   // Search grounding is disabled under the zero-cost policy.
 
@@ -84,7 +85,7 @@ export async function callGemini(opts: {
       const json = await res.json();
       const cand = json?.candidates?.[0];
       const text = (cand?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("").trim();
-      if (!text) throw new GeminiError(`Gemini returned no text (${cand?.finishReason ?? "unknown"})`);
+      if (!text) throw new GeminiError(`Gemini returned no text (${cand?.finishReason ?? "unknown"})`,undefined,"output");
       const chunks = cand?.groundingMetadata?.groundingChunks ?? [];
       const sources = chunks
         .map((c: { web?: { uri?: string; title?: string } }) => ({ url: c.web?.uri ?? "", title: c.web?.title ?? "" }))
@@ -93,8 +94,8 @@ export async function callGemini(opts: {
       return { text, model, sources };
     } catch (err) {
       if (err instanceof GeminiError) throw err;
-      lastErr = new GeminiError("Gemini request failed");
-      if ((err as Error)?.name === "AbortError") lastErr = new GeminiError("Gemini timed out");
+      lastErr = new GeminiError("Gemini request failed",undefined,"transport");
+      if ((err as Error)?.name === "AbortError") lastErr = new GeminiError("Gemini timed out",undefined,"transport");
     } finally {
       clearTimeout(timer);
     }
